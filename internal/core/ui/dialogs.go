@@ -176,6 +176,22 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 		t.dialogs = t.dialogs[1:]
 		return tea.Batch(respond(t, d, map[string]any{"cancelled": true}), m.focus(t))
 	}
+	if p := d.preview; p != nil {
+		switch {
+		case chord == "a":
+			t.dialogs = t.dialogs[1:]
+			if p.cwd == m.tabDirectory(t) {
+				return m.referenceTreeFile(t, p.path, false)
+			}
+			return m.focus(t)
+		case chord == "q" || match("app.sidebar.files"):
+			t.dialogs = t.dialogs[1:]
+			if match("app.sidebar.files") {
+				return tea.Batch(m.toggleFileTree(t), m.focus(t))
+			}
+			return m.focus(t)
+		}
+	}
 	if d.kind == "session" {
 		switch {
 		case match("app.session.toggleNamedFilter"):
@@ -199,9 +215,9 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	page := max(1, m.popupGeometry(d).count)
 	if d.kind == "help" {
 		switch {
-		case match("tui.select.up"):
+		case match("tui.select.up") || d.preview != nil && chord == "k":
 			d.selected = max(0, d.selected-1)
-		case match("tui.select.down"):
+		case match("tui.select.down") || d.preview != nil && chord == "j":
 			d.selected++
 		case match("tui.select.pageUp"):
 			d.selected = max(0, d.selected-page)

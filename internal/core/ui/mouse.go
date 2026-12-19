@@ -15,9 +15,9 @@ type textPoint struct{ line, cell int }
 // document is an immutable display snapshot, not the asynchronously updated
 // session history. A gesture freezes rendering only, never RPC consumption.
 type transcriptSelection struct {
-	anchor, end     textPoint
-	dragging, moved bool
-	document        render.DocumentRows
+	anchor, end               textPoint
+	dragging, moved, linewise bool
+	document                  render.DocumentRows
 }
 
 func (s transcriptSelection) ordered() (textPoint, textPoint) {
@@ -51,10 +51,10 @@ func (s transcriptSelection) bounds(line string, row int) (int, int, bool) {
 		return 0, 0, false
 	}
 	lo, hi := 0, ansi.StringWidth(line)
-	if row == a.line {
+	if !s.linewise && row == a.line {
 		lo, _ = cellSpan(line, a.cell)
 	}
-	if row == b.line {
+	if !s.linewise && row == b.line {
 		_, hi = cellSpan(line, b.cell)
 	}
 	if span, ok := s.document.Span(row); ok {
@@ -100,6 +100,7 @@ func (m *Model) selectionLine(t *tab, line string, row int) string {
 }
 func copySelection(t *tab, text string) tea.Cmd {
 	t.selection.dragging = false
+	t.editor.YankText(text)
 	t.notify("已复制")
 	return tea.SetClipboard(text)
 }

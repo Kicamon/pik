@@ -124,7 +124,7 @@ func fileRequest(cwd string, mention fileMention) (key, dir, prefix, needle stri
 }
 func (m *Model) ensureFileCompletion() tea.Cmd {
 	t := m.current()
-	if t == nil || len(t.dialogs) > 0 || m.completionHidden || !t.editor.CanComplete() {
+	if t == nil || t.pane != draftPane || len(t.dialogs) > 0 || m.completionHidden || !t.editor.CanComplete() {
 		return nil
 	}
 	mention, ok := mentionAt(t.editor.Value(), t.editor.CursorOffset())
@@ -260,6 +260,9 @@ func (m *Model) insertFile(t *tab, mention fileMention, c command) {
 	quoted := strings.ContainsAny(path, " \t\"'\\")
 	if quoted {
 		reference = "@\"" + strings.ReplaceAll(strings.ReplaceAll(path, "\\", "\\\\"), "\"", "\\\"") + "\""
+	}
+	if mention.start == mention.end && mention.start > 0 && !unicode.IsSpace([]rune(t.editor.Value())[mention.start-1]) {
+		reference = " " + reference
 	}
 	cursor := len([]rune(reference))
 	if isDir && quoted {

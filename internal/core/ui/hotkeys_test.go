@@ -13,6 +13,7 @@ func TestHotkeysScopesAndEffectiveBindings(t *testing.T) {
 	text := m.hotkeysText()
 	for _, want := range []string{
 		"主输入框和会话", "对话导航", "对话搜索（搜索中）",
+		"ctrl+e  app.sidebar.files", "Ctrl+h/j/k/l", "y 复制选区或当前行",
 		"会话列表 (/resume)", "菜单和补全", "文本编辑（输入框和对话框）",
 		"alt+n  app.session.new", "ctrl+n  app.session.toggleNamedFilter",
 		"ctrl+d, ctrl+backspace  app.session.delete", "确认后删除",

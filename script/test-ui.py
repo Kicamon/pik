@@ -290,6 +290,57 @@ def dashboard_and_vi(h):
     print('PASS dashboard / Vi PTY: Gruvbox, left sidebar, Fcitx5, Chinese, resize, scroll, edit, visual, undo/redo, OSC 52, no backend')
 
 
+def file_sidebar(h):
+    directory = h.root / 'cwd' / 'src'
+    directory.mkdir()
+    (directory / '测试 file.go').write_text('package main\n// LOCAL-PREVIEW\n')
+    h.visible('会话统计')
+    h.send('DRAFT')
+    h.click('文件树')
+    h.visible('-- FILES --')
+    h.visible('src/')
+    h.send('l')
+    h.visible('测试 file.go')
+    h.send('j')
+    h.send(b'\x0c')  # Ctrl+l: back from the left tree, still in Insert
+    h.visible('-- INSERT --')
+    h.send('-')
+    h.visible('DRAFT-')
+    h.visible('测试 file.go')
+    h.send(b'\x1b')
+    h.visible('-- NORMAL --')
+    h.send(b'\x08')  # Ctrl+h
+    h.visible('-- FILES --')
+    h.send(b'\x0a')  # Ctrl+j
+    h.visible('-- NORMAL --')
+    h.send('AX')
+    h.visible('DRAFT-X')
+    h.visible('测试 file.go')
+    h.send(b'\x1b')
+    h.send(b'\x08')
+    h.visible('-- FILES --')
+    h.send(b'\r')
+    h.visible('LOCAL-PREVIEW')
+    h.send('a')
+    h.visible('DRAFT-X @"src/测试 file.go"')
+    h.visible('-- INSERT --')
+    h.resize(80, 24)
+    h.visible('测试 file.go')
+    h.send(b'\x05')
+    h.wait(lambda: '测试 file.go' not in '\n'.join(h.screen.text.splitlines()[:10]), 'compact tree did not close')
+    h.visible('DRAFT-X @"src/测试 file.go"')
+    h.resize(132, 36)
+    h.visible('会话统计')
+    h.send(b'\x15')
+    h.slash('/files')
+    h.visible('-- FILES --')
+    h.visible('测试 file.go')
+    h.send('q')
+    h.visible('会话统计')
+    assert not h.pids(), 'file tree must not start Pi'
+    print('PASS file sidebar: switch, navigation, local preview, quoted @ reference, compact terminal, no backend')
+
+
 def acceptance(h):
     h.visible('+ 新建会话'); h.visible('会话统计'); h.visible('󰉖')
     assert 'SESSIONS' not in h.screen.text
@@ -312,6 +363,23 @@ def acceptance(h):
     h.send(b'\x1b[1;5H'); h.visible('PRECOMPACTION_USER_MARKER'); h.visible('PRECOMPACTION_ASSISTANT_MARKER')
     h.send(b'\x1b[1;5F'); h.visible('POSTCOMPACTION_MARKER')
     assert 'TOOL_DEEP_LINE' not in h.screen.text, 'Tool output must begin collapsed'
+    h.send('草稿')
+    h.send(b'\x1b')
+    h.visible('-- NORMAL --')
+    h.send(b'\x0b')  # Ctrl+k: enter the transcript at the last visible reply
+    h.visible('-- CHAT --')
+    h.send('vllly')
+    h.wait(lambda: any(base64.b64decode(v) == b'POST' for v in re.findall(
+        rb'\x1b\]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)', bytes(h.raw))), 'keyboard yank')
+    h.send(b'\x0a')
+    h.visible('-- NORMAL --')
+    h.send('p')
+    h.visible('草稿POST')
+    assert not h.commands('prompt'), 'yanking or changing focus sent the draft'
+    h.send('A')
+    h.send(b'\x15')
+    h.visible('输入消息')
+    print('PASS transcript focus, visual yank, Normal paste into a Chinese draft')
     h.send(b'\x1b[1;5H'); h.visible('2 次调用'); h.click('2 次调用')
     h.visible('fixture.txt'); assert 'TOOL_DEEP_LINE' not in h.screen.text, 'Group expansion must leave individual results folded'
     h.click('fixture.txt'); h.visible('TOOL_DEEP_LINE'); h.visible('╭─ read')
@@ -414,6 +482,9 @@ def main():
         if not args.real_only:
             blank=root/'dashboard';blank.mkdir();h=Harness(binary,blank,dashboard=True)
             try: dashboard_and_vi(h)
+            finally: h.close()
+            tree=root/'file-sidebar';tree.mkdir();h=Harness(binary,tree,dashboard=True)
+            try: file_sidebar(h)
             finally: h.close()
             sandbox=root/'fake';sandbox.mkdir();h=Harness(binary,sandbox)
             try: acceptance(h)

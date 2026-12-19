@@ -83,9 +83,15 @@ func (b *cappedGitOutput) Write(p []byte) (int, error) {
 	return n, nil
 }
 func gitQuery(ctx context.Context, cwd string, args ...string) ([]byte, bool, error) {
+	return gitQueryInput(ctx, cwd, nil, args...)
+}
+func gitQueryInput(ctx context.Context, cwd string, stdin []byte, args ...string) ([]byte, bool, error) {
 	argv := []string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-C", cwd}
 	argv = append(argv, args...)
 	cmd := exec.CommandContext(ctx, "git", argv...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	// Parent repository overrides must not redirect a query away from cwd.
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")

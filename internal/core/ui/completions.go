@@ -53,7 +53,7 @@ func slashParts(value string) (query, args string, ok bool) {
 	return value, "", true
 }
 func (m *Model) completion(t *tab) []command {
-	if m.completionHidden || t == nil || !t.editor.CanComplete() {
+	if m.completionHidden || t == nil || t.pane != draftPane || !t.editor.CanComplete() {
 		return nil
 	}
 	if mention, ok := mentionAt(t.editor.Value(), t.editor.CursorOffset()); ok {

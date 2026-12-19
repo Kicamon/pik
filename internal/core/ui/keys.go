@@ -18,7 +18,7 @@ import (
 var localCommands = []command{
 	{"new", "新建并行会话"}, {"sessions", "切换或恢复会话"}, {"resume", "恢复历史会话"},
 	{"model", "选择模型"}, {"thinking", "设置思考强度"}, {"name", "重命名当前会话"},
-	{"origin", "查看来源会话和分支位置"},
+	{"origin", "查看来源会话和分支位置"}, {"files", "切换会话侧栏与文件树"},
 	{"tree", "浏览完整会话树"}, {"fork", "从用户消息创建分支"}, {"compact", "压缩上下文，保留可见历史"},
 	{"setting", "设置主题、侧栏及启动会话"}, {"theme", "选择配色主题"}, {"hotkeys", "查看 Vi 及当前快捷键"}, {"reload", "重新加载快捷键、主题和设置"},
 	{"copy", "复制最近一次回复"}, {"export", "导出 HTML 对话"}, {"attach", "按路径添加图片"}, {"detach", "移除待发送图片"},
@@ -41,6 +41,15 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	if len(t.dialogs) > 0 {
 		return m.dialogKey(t, k, chord)
 	}
+	if m.searching == "" && match("app.sidebar.files") {
+		return m.toggleFileTree(t)
+	}
+	if m.searching == "" && m.movePane(t, chord) {
+		return nil
+	}
+	if t.pane != draftPane && m.searching == "" {
+		return m.paneKey(t, chord)
+	}
 	if m.inspectorOpen() && k.Code == tea.KeyEscape {
 		m.backInspector()
 		return nil
@@ -57,10 +66,10 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	if match("app.exit") && t.readOnly() {
 		return m.requestCloseSession(t, false)
 	}
-	if match("tui.input.copy") || match("app.message.copy") {
+	if match("tui.input.copy") || match("app.message.copy") || (chord == "y" && t.editor.Vi.Mode == input.Normal && t.editor.Vi.Pending() == "" && m.searching == "") {
 		if m.inspectorOpen() {
 			if text := m.inspector.selection.text(); text != "" {
-				return tea.SetClipboard(text)
+				return copySelection(t, text)
 			}
 		}
 		if text := t.selection.text(); text != "" {
@@ -537,6 +546,8 @@ func (m *Model) slash(t *tab, text string) (tea.Cmd, bool) {
 		d.editor.SetValue(t.state.Name)
 		t.dialogs = append(t.dialogs, d)
 		return nil, true
+	case "files":
+		return m.toggleFileTree(t), true
 	case "tree":
 		return m.requestCall(t, "get_entries", nil), true
 	case "origin":

@@ -26,6 +26,9 @@ func (m *Model) syncInputMethod() tea.Cmd {
 		return nil
 	}
 	normal := t.editor.Vi.Mode != input.Insert && t.editor.Vi.Mode != input.Replace
+	if t.pane != draftPane {
+		normal = len(t.dialogs) == 0 || t.dialogs[0].preview != nil
+	}
 	if im.normal == normal {
 		return nil
 	}

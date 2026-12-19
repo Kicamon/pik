@@ -160,7 +160,7 @@ func (m *Model) resumePreloadCandidate() string {
 		}
 		return options[d.selected].Value
 	}
-	if m.extensionPopupVisible() || m.sidebarWidth() == 0 || m.sidebarHistory.cwd != m.tabDirectory(t) {
+	if t.tree.visible || m.extensionPopupVisible() || m.sidebarWidth() == 0 || m.sidebarHistory.cwd != m.tabDirectory(t) {
 		return ""
 	}
 	layout := m.sidebarLayout()

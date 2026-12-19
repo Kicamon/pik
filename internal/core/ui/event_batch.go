@@ -113,6 +113,7 @@ func (m *Model) applySingleEvent(t *tab, event rpc.Event) (cmds []tea.Cmd, rende
 		}
 	}
 	if env.Type == "agent_settled" {
+		t.tree.dirty = true
 		m.clearPromptEcho(t, t.promptEcho)
 		if wasWorking {
 			t.saveAssistantStats()

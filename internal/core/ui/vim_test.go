@@ -68,12 +68,16 @@ func TestViInsertRemapsAndRealCursor(t *testing.T) {
 		key      rune
 		row, col int
 	}{
-		{'h', 1, 1}, {'k', 0, 1}, {'a', 0, 0}, {'j', 1, 0}, {'e', 1, 2},
+		{'h', 1, 1}, {'k', 0, 1}, {'a', 0, 0}, {'j', 1, 0},
 	} {
 		press(m, tc.key, tea.ModCtrl, "")
 		if tab.editor.Area.Line() != tc.row || tab.editor.Area.Column() != tc.col || tab.editor.Value() != "中文\n甲乙" {
 			t.Fatalf("Ctrl+%c: %q at %d,%d", tc.key, tab.editor.Value(), tab.editor.Area.Line(), tab.editor.Area.Column())
 		}
+	}
+	press(m, tea.KeyEnd, 0, "")
+	if tab.editor.Area.Column() != 2 {
+		t.Fatal("End did not move to the end of the line")
 	}
 	if c := m.View().Cursor; c == nil || c.Shape != tea.CursorBar {
 		t.Fatal("missing insert cursor")

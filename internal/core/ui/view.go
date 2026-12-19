@@ -23,7 +23,13 @@ const transcriptTop = 0
 func (m *Model) paneWidths() (main, detail, sidebar int) {
 	open := m.inspectorOpen()
 	split := open && m.width >= 60
-	if m.height >= 20 && m.width >= 96 && (!open || m.width >= 144) {
+	// A requested file tree also fits a standard 80×24 terminal. Keep the
+	// ordinary compact transcript full-width until explicitly requested.
+	show := m.height >= 20 && m.width >= 96
+	if t := m.current(); t != nil && t.tree.visible {
+		show = m.height >= 12 && m.width >= 64
+	}
+	if show && (!open || m.width >= 144) {
 		sidebar = m.panelResize.sidebar
 		if sidebar == 0 {
 			sidebar = 32
@@ -179,7 +185,7 @@ func (m *Model) View() tea.View {
 	theme := m.cfg.Theme
 	// Blur only the rendered copy; popup focus must not modify the draft.
 	backdrop := *t
-	if len(t.dialogs) > 0 {
+	if len(t.dialogs) > 0 || t.pane != draftPane {
 		backdrop.editor.Area.Blur()
 	}
 	var main string
@@ -245,35 +251,40 @@ func (m *Model) View() tea.View {
 		main = joinPaneRows(main, m.inspectorView())
 	}
 	if sw := m.sidebarWidth(); sw > 0 {
-		context := m.sidebarContext()
-		layout := render.SidebarGeometry(m.height, context)
-		hovered := m.sidebarSessionHoverIndex(layout)
-		start := min(m.sidebarOffset, len(m.tabs))
-		end := min(len(m.tabs), start+layout.Capacity)
-		rows := make([]render.SessionRow, 0, end-start)
-		for i, other := range m.tabs[start:end] {
-			status := "idle"
-			if other.resume.failed {
-				status = "连接失败"
-			} else if other.resumingHistory() && other.unread == 0 {
-				status = "idle"
-			} else if other.dead {
-				status = "stopped"
-			} else if len(other.dialogs) > 0 {
-				status = "input"
-			} else if other.cycle.phase == cycleStarting || other.resume.submit != nil || other.state.Busy || other.state.Compacting || other.sending || other.awaitingStart {
-				status = "working"
-			} else if n := len(other.state.Items); other.client != nil && n > 0 && other.state.Items[n-1].Role == "assistant" && other.state.Items[n-1].Error {
-				status = "error"
-			} else if other.unread > 0 {
-				status = "done"
+		var side string
+		if t.tree.visible {
+			side = m.fileTreeView(t, sw)
+		} else {
+			context := m.sidebarContext()
+			layout := render.SidebarGeometry(m.height, context)
+			hovered := m.sidebarSessionHoverIndex(layout)
+			start := min(m.sidebarOffset, len(m.tabs))
+			end := min(len(m.tabs), start+layout.Capacity)
+			rows := make([]render.SessionRow, 0, end-start)
+			for i, other := range m.tabs[start:end] {
+				status := "idle"
+				if other.resume.failed {
+					status = "连接失败"
+				} else if other.resumingHistory() && other.unread == 0 {
+					status = "idle"
+				} else if other.dead {
+					status = "stopped"
+				} else if len(other.dialogs) > 0 {
+					status = "input"
+				} else if other.cycle.phase == cycleStarting || other.resume.submit != nil || other.state.Busy || other.state.Compacting || other.sending || other.awaitingStart {
+					status = "working"
+				} else if n := len(other.state.Items); other.client != nil && n > 0 && other.state.Items[n-1].Role == "assistant" && other.state.Items[n-1].Error {
+					status = "error"
+				} else if other.unread > 0 {
+					status = "done"
+				}
+				if other.unread > 0 {
+					status += fmt.Sprintf(" +%d", other.unread)
+				}
+				rows = append(rows, render.SessionRow{ID: fmt.Sprint(i + m.sidebarOffset + 1), Name: session.DisplayName(other.state), Status: status, Active: other == t, Hovered: i+m.sidebarOffset == hovered})
 			}
-			if other.unread > 0 {
-				status += fmt.Sprintf(" +%d", other.unread)
-			}
-			rows = append(rows, render.SessionRow{ID: fmt.Sprint(i + m.sidebarOffset + 1), Name: session.DisplayName(other.state), Status: status, Active: other == t, Hovered: i+m.sidebarOffset == hovered})
+			side = m.overlayExtensions(render.Sidebar(t.state, rows, theme, sw, m.height, context))
 		}
-		side := m.overlayExtensions(render.Sidebar(t.state, rows, theme, sw, m.height, context))
 		if m.cfg.SidebarPosition == "left" {
 			main = joinPaneRows(side, main)
 		} else {
@@ -305,8 +316,13 @@ func joinPaneRows(left, right string) string {
 // inputCursor uses the same cell offsets and clipping as the rendered input.
 // A painted cursor alone does not update the terminal's IME anchor.
 func (m *Model) inputCursor(t *tab) *tea.Cursor {
-	if m.inspectorFullscreen() && len(t.dialogs) == 0 {
-		return nil
+	if len(t.dialogs) == 0 {
+		if m.inspectorFullscreen() || m.searching != "" {
+			return nil
+		}
+		if t.pane != draftPane {
+			return m.paneCursor(t)
+		}
 	}
 	a := t.editor.Area
 	x, y := 2, m.editorTop(t)+1
@@ -325,8 +341,6 @@ func (m *Model) inputCursor(t *tab) *tea.Cursor {
 			x += 2
 			y += 2 + len(p.message)
 		}
-	} else if m.searching != "" {
-		return nil
 	} else if m.height < 8 {
 		x, y = 0, 1-max(0, 1+len(strings.Split(a.View(), "\n"))-m.height)
 		width = m.mainWidth()
@@ -355,11 +369,26 @@ func (m *Model) inputCursor(t *tab) *tea.Cursor {
 }
 
 func (m *Model) mouse(v tea.Mouse) tea.Cmd {
+	t := m.current()
+	if t == nil {
+		return nil
+	}
+	if v.Button == tea.MouseRight && t.tree.visible && len(t.dialogs) == 0 && m.searching == "" && m.sideContainsX(v.X, 2) {
+		if i := t.tree.rowAt(v.Y, m.height); i >= 0 {
+			t.tree.selected = i
+			row := t.tree.rows[i]
+			return m.referenceTreeFile(t, row.Path, row.Dir)
+		}
+	}
 	if v.Button != tea.MouseLeft {
 		return nil
 	}
-	t := m.current()
-	if t == nil {
+	if len(t.dialogs) > 0 && t.dialogs[0].preview != nil {
+		p := m.popupGeometry(t.dialogs[0])
+		if v.X < p.x || v.X >= p.x+p.width || v.Y < p.y || v.Y >= p.y+p.height {
+			t.dialogs = t.dialogs[1:]
+			return m.focus(t)
+		}
 		return nil
 	}
 	if box, ok := m.sidebarHistoryTooltip(t); ok && box.contains(v.X, v.Y) {
@@ -371,6 +400,27 @@ func (m *Model) mouse(v tea.Mouse) tea.Cmd {
 	}
 	if m.beginPanelResize(v) {
 		return nil
+	}
+	if m.sidebarSwitchAt(t, v.X, v.Y) {
+		return m.toggleFileTree(t)
+	}
+	if t.tree.visible && m.sideContainsX(v.X, 0) {
+		if len(t.dialogs) > 0 || m.searching != "" {
+			return nil
+		}
+		m.setPane(t, sidePane)
+		if i := t.tree.rowAt(v.Y, m.height); i >= 0 && m.sideContainsX(v.X, 2) {
+			t.tree.selected = i
+			return m.openTreeRow(t, t.tree.rows[i])
+		}
+		return nil
+	}
+	if t.pane != draftPane && len(t.dialogs) == 0 && v.X >= 0 && v.X < m.mainWidth() {
+		if t.pane == chatPane && v.Y >= transcriptTop && v.Y < transcriptTop+m.transcriptHeight(t) {
+			t.chatCursor = readingCursor{textPoint: m.transcriptPoint(t, v.X, v.Y), placed: true}
+		} else {
+			m.setPane(t, draftPane)
+		}
 	}
 	if cmd, handled := m.extensionClickCommand(v.X, v.Y); handled {
 		return cmd

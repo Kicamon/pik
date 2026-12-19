@@ -78,6 +78,15 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return "text"
 	}
 	if m.sideContainsX(x, 0) {
+		if m.sidebarSwitchAt(t, x, y) {
+			return "pointer"
+		}
+		if t.tree.visible {
+			if len(t.dialogs) == 0 && m.sideContainsX(x, 2) && t.tree.rowAt(y, m.height) >= 0 {
+				return "pointer"
+			}
+			return "text"
+		}
 		layout := m.sidebarLayout()
 		if y == layout.DirectoryRow && m.sideContainsX(x, 2) {
 			return "pointer"

@@ -55,6 +55,13 @@ func popupFilter(d *dialog) bool {
 	return d.kind != "confirm" && d.kind != "close" && d.kind != "resume" && d.kind != "help" && d.kind != "session-delete" && d.kind != "session-send-confirm" && d.kind != "branch-loading"
 }
 func popupHelpLines(d *dialog, width int) []string {
+	if p := d.preview; p != nil {
+		if p.width != width || p.lines == nil {
+			p.lines = strings.Split(ansi.Hardwrap(p.text, max(1, width), true), "\n")
+			p.width = width
+		}
+		return p.lines
+	}
 	return strings.Split(ansi.Wrap(render.Clean(d.editor.Value()), max(1, width), ""), "\n")
 }
 
@@ -118,7 +125,10 @@ func (m *Model) popupGeometry(d *dialog) popupLayout {
 		if p.help {
 			wanted = len(popupHelpLines(d, p.inner))
 		}
-		p.count = min(8, min(budget, max(1, wanted)))
+		if d.preview == nil {
+			budget = min(8, budget)
+		}
+		p.count = min(budget, max(1, wanted))
 		p.height = fixed + 1 + p.count
 		total := len(m.filtered(d))
 		if p.help {
@@ -278,6 +288,9 @@ func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 		body = append(body, m.paint(hint, m.cfg.Theme.Muted))
 	}
 	help := m.hint("tui.select.confirm") + " 确认 · " + m.hint("tui.select.cancel") + " 取消"
+	if d.preview != nil {
+		help = "↑↓ 滚动 · a 引用 · Esc 返回"
+	}
 	if d.kind == "cwd" {
 		help = "↑↓ 选择 · " + m.hint("tui.input.tab") + " 补全 · " + help
 	}

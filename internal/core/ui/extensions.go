@@ -50,11 +50,11 @@ func (m *Model) extensionDialog(t *tab, d *dialog) (extension.DialogHost, *exten
 
 func (m *Model) extensionControlView() extension.Control {
 	t := m.current()
-	if t == nil {
+	if t == nil || t.tree.visible {
 		return extension.Sessions(nil).Control(extension.ControlContext{})
 	}
 	// Render and hit-test extension controls on the sidebar canvas itself.
-	return t.extensions.Control(extension.ControlContext{Blocked: t.dead || t.readOnly() || t.cycle.phase == cycleClosing || m.sidebarWidth() == 0 || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "", PointerKnown: m.sidebarHistory.pointerKnown, Hover: m.extensionControls.Hover, SidebarWidth: m.sidebarWidth(), Width: m.sidebarWidth(), Height: m.height, ModeRow: m.sidebarLayout().ModeRow, PointerX: m.sidebarHistory.pointerX - m.sideX(), PointerY: m.sidebarHistory.pointerY, Theme: m.cfg.Theme})
+	return t.extensions.Control(extension.ControlContext{Blocked: t.pane == sidePane || t.dead || t.readOnly() || t.cycle.phase == cycleClosing || m.sidebarWidth() == 0 || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "", PointerKnown: m.sidebarHistory.pointerKnown, Hover: m.extensionControls.Hover, SidebarWidth: m.sidebarWidth(), Width: m.sidebarWidth(), Height: m.height, ModeRow: m.sidebarLayout().ModeRow, PointerX: m.sidebarHistory.pointerX - m.sideX(), PointerY: m.sidebarHistory.pointerY, Theme: m.cfg.Theme})
 }
 func (m *Model) extensionPopupGeometry() (hitRect, footerPopupRect, bool) {
 	t, b, ok := m.extensionControlView().Geometry()

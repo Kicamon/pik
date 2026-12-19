@@ -39,7 +39,7 @@ func (m *Model) trackRecentTooltip(x, y int) {
 }
 
 func (m *Model) canShowSidebarTooltip(t *tab) bool {
-	return t != nil && len(t.dialogs) == 0 && !t.selection.dragging && !m.panelResize.dragging && m.searching == "" && m.sidebarWidth() > 0
+	return t != nil && !t.tree.visible && t.pane != sidePane && len(t.dialogs) == 0 && !t.selection.dragging && !m.panelResize.dragging && m.searching == "" && m.sidebarWidth() > 0
 }
 
 func (m *Model) sidebarHistoryTooltip(t *tab) (sidebarTooltip, bool) {

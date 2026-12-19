@@ -11,7 +11,7 @@ import (
 
 func (m *Model) sidebarContext() render.SidebarContext {
 	directory := m.tabDirectory(m.current())
-	context := render.SidebarContext{Directory: directory, OpenSessions: len(m.tabs), Quota: &render.SidebarQuota{Now: time.Now()}, TodoFrame: m.frame}
+	context := render.SidebarContext{FileTreeKey: m.hint("app.sidebar.files"), Directory: directory, OpenSessions: len(m.tabs), Quota: &render.SidebarQuota{Now: time.Now()}, TodoFrame: m.frame}
 	m.extendSidebar(&context)
 	if m.sidebarHistory.cwd == directory {
 		context.HistoryOffset = m.sidebarHistory.offset

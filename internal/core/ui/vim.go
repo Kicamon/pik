@@ -135,6 +135,22 @@ func (m *Model) vimKey(t *tab, k tea.KeyPressMsg, chord string) (tea.Cmd, bool) 
 }
 
 func (m *Model) viHint(t *tab) string {
+	switch t.pane {
+	case sidePane:
+		if t.tree.visible {
+			return "-- FILES --"
+		}
+		return "-- SESSIONS --"
+	case chatPane, detailPane:
+		label := "-- CHAT --"
+		if t.pane == detailPane {
+			label = "-- DETAIL --"
+		}
+		if m.readingPane(t).selection.moved {
+			return label + "  y 复制"
+		}
+		return label + "  v 选择  y 复制"
+	}
 	v := t.editor.Vi
 	label := "-- " + v.Label() + " --"
 	if pending := v.Pending(); pending != "" {

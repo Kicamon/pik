@@ -27,6 +27,10 @@ type Options struct {
 	Fcitx5Remote          string // Optional helper for the interactive frontend only.
 }
 type tab struct {
+	pane, mainPane                                                                 pane
+	chatCursor                                                                     readingCursor
+	sideRow                                                                        int
+	tree                                                                           fileTree
 	extensions                                                                     extensionSession
 	footerHover                                                                    footerHoverState
 	footerCatalog                                                                  *footerCatalog
@@ -83,6 +87,7 @@ type tab struct {
 }
 type command struct{ Name, Description string }
 type dialog struct {
+	preview                          *treePreview
 	themeBefore                      *config.Theme
 	cwd                              *cwdCompletion
 	extension                        dialogExtension
@@ -435,6 +440,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case filesMsg:
 		m.receiveFiles(v)
+	case *treeScan:
+		m.receiveTree(v)
+	case treePreviewMsg:
+		if t := m.byID(v.id); t != nil && len(t.dialogs) > 0 && t.dialogs[0] == v.dialog {
+			p := v.dialog.preview
+			if p.cwd == m.tabDirectory(t) {
+				p.text, p.lines = v.text, nil
+			}
+		}
 	case quotaMsg:
 		m.quotaPending = false
 		key, _ := m.quotaIdentity()
@@ -577,6 +591,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.key(v))
 	case tea.PasteMsg:
 		if t := m.current(); t != nil {
+			if t.pane != draftPane && len(t.dialogs) == 0 {
+				break
+			}
 			if m.searching != "" && len(t.dialogs) == 0 {
 				m.search += render.Clean(v.Content)
 				m.find(t, 1)
@@ -653,6 +670,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			if m.sideContainsX(v.X, 0) {
+				if t.tree.visible {
+					if len(t.dialogs) == 0 {
+						t.tree.scroll(m.height, delta)
+					}
+					break
+				}
 				layout := m.sidebarLayout()
 				if m.scrollExtensions(t, layout, v.Y, delta) {
 					// The adapter consumed the wheel event.
@@ -665,7 +688,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if len(t.dialogs) > 0 {
 				d := t.dialogs[0]
 				d.selected = max(0, d.selected+delta)
-				if d.kind != "help" {
+				if d.kind == "help" {
+					p := m.popupGeometry(d)
+					d.selected = min(d.selected, max(0, len(popupHelpLines(d, p.inner))-p.count))
+				} else {
 					d.selected = min(d.selected, max(0, len(m.filtered(d))-1))
 				}
 				m.previewTheme(d)
@@ -697,7 +723,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.sidebarHistory.pointerKnown {
 		m.sidebarHistory.pointerX += originX - m.mainScreenX()
 	}
-	cmds = append(cmds, m.ensureFileCompletion(), m.ensureCwdCompletion(), m.ensureResumePreload())
+	m.syncPane()
+	cmds = append(cmds, m.syncFileTree(), m.ensureFileCompletion(), m.ensureCwdCompletion(), m.ensureResumePreload())
 	if t := m.current(); renderNow && t != nil && t.dirty {
 		if t.streamDirty {
 			if _, tick := msg.(tickMsg); tick {
@@ -1036,7 +1063,7 @@ func (m *Model) status(t *tab) string {
 	if t.dead {
 		return "● 已停止 · " + t.status
 	}
-	if len(t.dialogs) > 0 {
+	if len(t.dialogs) > 0 && t.dialogs[0].preview == nil {
 		return "◆ 等待回答"
 	}
 	if t.state.Compacting {

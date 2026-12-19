@@ -15,6 +15,7 @@ import (
 
 // One inspector belongs to one tab and one tool, not a mutable list position.
 type toolInspector struct {
+	cursor       readingCursor
 	parent       *toolInspector
 	content      inspectorContent
 	tabID        int
@@ -307,8 +308,7 @@ func (m *Model) inspectorRelease(v tea.Mouse) (tea.Cmd, bool) {
 		return m.conversationClick(v), true
 	}
 	if text := m.inspector.selection.text(); text != "" {
-		m.current().notify("已复制")
-		return tea.SetClipboard(text), true
+		return copySelection(m.current(), text), true
 	}
 	return nil, true
 }

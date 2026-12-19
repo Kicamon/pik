@@ -104,7 +104,7 @@ func (b Bindings) Match(action, chord string) bool {
 // Overridden distinguishes inherited Pi defaults from explicit user bindings.
 func (b Bindings) Overridden(action string) bool { return b.overridden[action] }
 
-// Insert-mode navigation is a fallback, never a replacement for explicit bindings.
+// Vi and window navigation are fallbacks, never replacements for explicit bindings.
 func (b Bindings) ViDefault(action, chord string) bool {
 	if b.overridden[action] {
 		return false
@@ -241,6 +241,11 @@ func Load(cwd string) (Config, error) {
 			c.Keys.overridden[action] = true
 			c.Keys.bindings[action] = keys
 		}
+	}
+	// pik's file-tree shortcut is a fallback. Never take Ctrl+E away from
+	// an action explicitly assigned by the user's Pi keybindings.
+	if !c.Keys.Overridden("app.sidebar.files") && !c.Keys.ViDefault("", "ctrl+e") {
+		c.Keys.bindings["app.sidebar.files"] = nil
 	}
 	c.Theme, _ = parseTheme(themeJSON)
 	if data, e := os.ReadFile(filepath.Join(c.AgentDir, "themes", "pi.json")); e == nil {

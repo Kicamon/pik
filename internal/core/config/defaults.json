@@ -103,6 +103,7 @@
   "app.message.followUp": "alt+enter",
   "app.message.dequeue": "alt+up",
   "app.clipboard.pasteImage": "ctrl+v",
+  "app.sidebar.files": "ctrl+e",
   "app.session.new": "ctrl+n",
   "app.session.previous": "ctrl+up",
   "app.session.next": "ctrl+down",

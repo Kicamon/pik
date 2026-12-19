@@ -15,6 +15,12 @@ func lineEnding(lines bool) string {
 	return ""
 }
 
+// YankText shares a read-only pane's selection with this draft's unnamed
+// and zero registers. It is literal text, not a linewise editor operation.
+func (m *Editor) YankText(text string) {
+	m.Vi.yank("", viRegister{text: text}, false)
+}
+
 func (v *ViState) yank(reg string, r viRegister, cut bool) tea.Cmd {
 	if reg == "_" {
 		return nil
