@@ -87,13 +87,13 @@ func (m *Model) replaceSessionCwd(old *tab, file, cwd string) tea.Cmd {
 	m.tabs[index] = replacement
 	m.active = index
 	focus := m.activate(index)
-	client := old.client
+	client, pool := old.client, m.pool
 	if m.clipboardTarget == old {
 		m.clipboardTarget = nil
 	}
 	closeOld := func() tea.Msg {
 		if client != nil {
-			_ = client.Close()
+			_ = pool.closeClient(client)
 		}
 		return nil
 	}

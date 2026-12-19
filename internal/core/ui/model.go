@@ -62,6 +62,7 @@ type tab struct {
 	folds                                                                          map[string]bool
 	dialogs                                                                        []*dialog
 	commands                                                                       []command
+	commandCatalog                                                                 commandCatalogState
 	statuses                                                                       map[string]string
 	widgets                                                                        map[string][]string
 	images                                                                         []map[string]any
@@ -78,6 +79,8 @@ type tab struct {
 	workingStart            int
 	assistantStats          map[string]string
 	toast                   toastState
+	qr                      *qrNotice
+	pendingSlash            *slashWait
 	forkPending             bool
 	forkSequence            uint64
 	origin                  session.Header
@@ -85,13 +88,18 @@ type tab struct {
 	sessionGuard            sessionGuard
 	resume                  resumeConnection
 }
-type command struct{ Name, Description string }
+type command struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Source      string `json:"source,omitempty"`
+}
 type dialog struct {
 	preview                          *treePreview
 	themeBefore                      *config.Theme
 	cwd                              *cwdCompletion
 	extension                        dialogExtension
 	sessionSend                      *sessionGuardMsg
+	cancelScan                       *slashWait
 	hideCurrent                      bool
 	action                           *sessionAction
 	kind, title, message, requestID  string
@@ -353,6 +361,7 @@ type replyMsg struct {
 	draftRevision uint64
 	deferred      bool // Local intent captured before the first authoritative snapshot.
 	echo          *promptEcho
+	slash         *slashWait
 }
 type tickMsg time.Time
 type noticeMsg struct {
@@ -384,6 +393,7 @@ func call(t *tab, op string, data map[string]any) tea.Cmd {
 		return nil
 	}
 	id, c, generation := t.id, t.client, t.cycle.generation
+	file, sessionID := t.state.File, t.state.ID
 	if data == nil {
 		data = map[string]any{}
 	}
@@ -395,8 +405,13 @@ func call(t *tab, op string, data map[string]any) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		raw, err := c.Call(ctx, data)
-		return replyMsg{id: id, client: c, generation: generation, op: op, data: raw, err: err}
+		v := replyMsg{id: id, client: c, generation: generation, op: op}
+		if op == "get_entries" {
+			v.data, v.err = liveEntries(ctx, c, file, sessionID)
+		} else {
+			v.data, v.err = c.Call(ctx, data)
+		}
+		return v
 	}
 }
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -481,8 +496,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionPresenceMsg:
 		cmds = append(cmds, m.sessionPresence(v))
 		renderNow = false
-	case releaseCheckMsg:
-		cmds = append(cmds, m.releaseChecked(v))
 	case cycleClosedMsg:
 		cmds = append(cmds, m.cycleClosed(v))
 	case cyclePrimedMsg:
@@ -493,7 +506,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Streaming events only invalidate the document. Tick batches Markdown work.
 		renderNow = false
 		t := m.byID(v.id)
-		if t == nil || (v.client != nil && v.client != t.client) {
+		if t == nil || t.cycle.restarting || (v.client != nil && v.client != t.client) {
 			return m, nil
 		}
 		var eventCmds []tea.Cmd
@@ -516,9 +529,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.branchOpenResult(v))
 	case snapshotMetadataMsg:
 		m.applySnapshotMetadata(v)
+	case commandCatalogMsg:
+		m.receiveCommandCatalog(v)
+	case commandDiscoveryMsg:
+		if t := m.current(); t != nil && t.id == v.id && t.cycle.generation == v.generation && t.draftRevision == v.draftRevision {
+			cmds = append(cmds, m.ensureSlashCommandCatalog(t, true))
+		}
 	case snapshotMsg:
 		t := m.byID(v.id)
-		if t == nil || (v.client != nil && (t.client != v.client || t.state.File != v.file || t.state.ID != v.sourceID)) {
+		if t == nil || t.cycle.restarting || (v.client != nil && (t.client != v.client || t.state.File != v.file || t.state.ID != v.sourceID)) {
 			return m, tea.Batch(cmds...)
 		}
 		cmds = append(cmds, m.applySessionSnapshot(t, v)...)
@@ -526,7 +545,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.sessionGuardResult(v))
 	case replyMsg:
 		t := m.byID(v.id)
-		if t == nil || (v.client != nil && (t.client != v.client || t.cycle.generation != v.generation)) || (v.client == nil && (t.cycle.generation != v.generation || (v.file != "" && t.state.File != v.file))) {
+		if t == nil || t.cycle.restarting || (v.client != nil && (t.client != v.client || t.cycle.generation != v.generation)) || (v.client == nil && (t.cycle.generation != v.generation || (v.file != "" && t.state.File != v.file))) {
 			return m, nil
 		}
 		if v.client != nil {
@@ -537,6 +556,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.finishPreferenceSave(v))
 	case sidebarHistoryMsg:
 		m.applyHistoryList(v)
+	case authDoneMsg:
+		cmds = append(cmds, m.authFinished(v))
 	case noticeMsg:
 		if t := m.byID(v.id); t != nil {
 			t.notify(v.text)
@@ -711,7 +732,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	for _, t := range m.tabs {
-		cmds = append(cmds, t.syncExtensions(), m.checkRelease(t, time.Now()))
+		cmds = append(cmds, t.syncExtensions())
 	}
 	if m.panelResize.dragging && !m.panelResizeValid() {
 		m.finishPanelResize()
@@ -737,6 +758,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg, tea.ClipboardMsg, externalMsg:
+		cmds = append(cmds, m.ensureSlashCommandCatalog(m.current(), false))
+	}
 	cmds = append(cmds, m.markReleaseNotesDisplayed(), m.updatePointer(), m.syncInputMethod())
 	return m, tea.Batch(cmds...)
 }
@@ -747,9 +772,12 @@ func (m *Model) onTick(now time.Time) []tea.Cmd {
 		if t == m.current() {
 			cmds = append(cmds, m.pollSession(t, now, false))
 		}
+		if wait := t.pendingSlash; wait != nil && t.interruptRequested && !wait.cancelAfter.IsZero() && !now.Before(wait.cancelAfter) {
+			cmds = append(cmds, m.cancelScan(t, wait, false))
+		}
 		for i := len(t.dialogs) - 1; i >= 0; i-- {
 			d := t.dialogs[i]
-			if !d.deadline.IsZero() && now.After(d.deadline) {
+			if (!d.deadline.IsZero() && now.After(d.deadline)) || (d.cancelScan != nil && d.cancelScan != t.pendingSlash) {
 				t.dialogs = append(t.dialogs[:i], t.dialogs[i+1:]...)
 				cmds = append(cmds, respond(t, d, map[string]any{"cancelled": true}))
 				if t == m.current() {
@@ -911,6 +939,13 @@ func (m *Model) focus(t *tab) tea.Cmd {
 func (m *Model) reply(t *tab, v replyMsg) tea.Cmd {
 	if v.op == "prompt" {
 		t.sending = false
+		if v.slash != nil && v.slash == t.pendingSlash {
+			if t.waitingForScan() {
+				t.awaitingStart, t.interruptRequested = false, false
+				t.status = "Ready"
+			}
+			t.pendingSlash, t.qr = nil, nil
+		}
 		if v.err != nil {
 			t.awaitingStart = false
 			if !t.state.Busy && !t.state.Compacting {
@@ -1054,6 +1089,12 @@ func (m *Model) status(t *tab) string {
 	if t.readOnly() {
 		return t.ownershipStatus()
 	}
+	if t.cycle.restarting {
+		if t.cycle.restartNotice != "" {
+			return t.cycle.restartNotice
+		}
+		return "正在取消扫码…"
+	}
 	if t.cycle.phase == cycleClosing {
 		return "正在关闭会话…"
 	}
@@ -1068,6 +1109,12 @@ func (m *Model) status(t *tab) string {
 	}
 	if t.state.Compacting {
 		return "◌ 正在压缩 · 保留历史"
+	}
+	if t.waitingForScan() && !t.state.Busy {
+		if t.interruptRequested {
+			return "正在取消扫码…"
+		}
+		return "等待扫码确认"
 	}
 	if t.cycle.phase == cycleStarting || t.resume.submit != nil || t.sending || t.awaitingStart {
 		return "working"

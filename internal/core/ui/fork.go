@@ -90,7 +90,7 @@ func (m *Model) requestFork(t *tab, selected string) tea.Cmd {
 		// Never send fork/switch_session to the original process: those commands
 		// replace its session and would remove the original from Active.
 		if client != nil {
-			v.entries, v.err = client.Call(ctx, map[string]any{"type": "get_entries"})
+			v.entries, v.err = liveEntries(ctx, client, v.path, v.sourceID)
 		} else {
 			lease, err := rpc.AcquireSession(agentDir, v.path)
 			if err != nil {

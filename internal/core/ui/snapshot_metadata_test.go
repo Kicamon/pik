@@ -26,8 +26,8 @@ func TestHistoryLoadDoesNotQueryOptionalMetadata(t *testing.T) {
 		t.Fatal("body not committed before metadata")
 	}
 	metadata := m.snapshotMetadata(tab)().(snapshotMetadataMsg)
-	requests = wireRecords(t, wire, 4)
-	if len(requests) != 4 || requests[2]["type"] != "get_session_stats" || requests[3]["type"] != "get_commands" {
+	requests = wireRecords(t, wire, 3)
+	if len(requests) != 3 || requests[2]["type"] != "get_session_stats" {
 		t.Fatalf("optional metadata was not separately requested: %#v", requests)
 	}
 	m.Update(metadata)
@@ -53,12 +53,12 @@ func TestSnapshotMetadataPreservesTranscriptLayout(t *testing.T) {
 			generation, job := tab.layoutGeneration, tab.documentJob
 			m.Update(snapshotMetadataMsg{id: tab.id, revision: tab.revision, client: tab.client,
 				file: tab.state.File, sourceID: tab.state.ID,
-				stats:    json.RawMessage(`{"tokens":{"input":19,"output":7}}`),
-				commands: json.RawMessage(`{"commands":[{"name":"new-command"}]}`)})
+				stats: json.RawMessage(`{"tokens":{"input":19,"output":7}}`),
+			})
 			if tab.layoutGeneration != generation || tab.documentJob != job || tab.doc.FullText() != before {
 				t.Fatal("optional metadata invalidated or synchronously rebuilt the transcript")
 			}
-			if tab.state.Stats.Input != 19 || len(tab.commands) != 1 || tab.commands[0].Name != "new-command" || tab.editor.Value() != "local draft" {
+			if tab.state.Stats.Input != 19 || tab.editor.Value() != "local draft" {
 				t.Fatal("metadata or local draft was lost")
 			}
 			if pending {
@@ -79,7 +79,7 @@ func TestSnapshotMetadataOwnership(t *testing.T) {
 			tab.client, _ = fakeClient(t)
 			tab.state.ID = "owner"
 			tab.state.File = "owner.jsonl"
-			v := snapshotMetadataMsg{id: tab.id, revision: tab.revision, client: tab.client, file: tab.state.File, sourceID: tab.state.ID, stats: json.RawMessage(`{"tokens":{"input":19,"output":7}}`), commands: json.RawMessage(`{"commands":[{"name":"late-command"}]}`)}
+			v := snapshotMetadataMsg{id: tab.id, revision: tab.revision, client: tab.client, file: tab.state.File, sourceID: tab.state.ID, stats: json.RawMessage(`{"tokens":{"input":19,"output":7}}`)}
 			switch kind {
 			case "revision":
 				tab.revision++
@@ -98,10 +98,10 @@ func TestSnapshotMetadataOwnership(t *testing.T) {
 			}
 			m.applySnapshotMetadata(v)
 			if kind == "current" {
-				if tab.state.Stats.Input != 19 || len(tab.commands) != 1 {
+				if tab.state.Stats.Input != 19 {
 					t.Fatal("owned metadata not applied")
 				}
-			} else if tab.state.Stats.Input != 0 || len(tab.commands) != 0 {
+			} else if tab.state.Stats.Input != 0 {
 				t.Fatal("late metadata crossed owner/revision")
 			}
 		})

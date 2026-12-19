@@ -297,6 +297,15 @@ func CreateFork(source, sourceID, cwd, name, selected string, snapshot json.RawM
 	return p.create(source, sourceID, cwd, name, true)
 }
 
+func newSessionID() (string, error) {
+	var uuid [16]byte
+	if _, err := rand.Read(uuid[:]); err != nil {
+		return "", err
+	}
+	uuid[6], uuid[8] = uuid[6]&0x0f|0x40, uuid[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:]), nil
+}
+
 func (p *ForkPlan) create(source, sourceID, cwd, name string, includeEntries bool) (Fork, error) {
 	var out Fork
 	if p == nil || p.selected == "" || len(p.preview.Prefix) == 0 {
@@ -322,12 +331,10 @@ func (p *ForkPlan) create(source, sourceID, cwd, name string, includeEntries boo
 		return out, errors.New("fork source identity changed or is not a native v3 session")
 	}
 	preview := &p.preview
-	var uuid [16]byte
-	if _, err := rand.Read(uuid[:]); err != nil {
+	out.ID, err = newSessionID()
+	if err != nil {
 		return out, err
 	}
-	uuid[6], uuid[8] = uuid[6]&0x0f|0x40, uuid[8]&0x3f|0x80
-	out.ID = fmt.Sprintf("%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
 	out.Cwd, out.Name = cwd, name
 	now := time.Now().UTC()
 	out.Path = filepath.Join(filepath.Dir(source), now.Format("2006-01-02T15-04-05-000Z")+"_"+out.ID+".jsonl")

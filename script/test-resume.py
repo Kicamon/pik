@@ -9,6 +9,7 @@ No real Pi, credentials, model calls or production resources are used.
 """
 import argparse
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -33,14 +34,14 @@ BAD_STATUS = re.compile(r'\b(?:stopped|stoped|已停止)\b|identity pending', re
 
 
 class Terminal(shared.Terminal):
-    def __init__(self, suite, name, saved=False):
+    def __init__(self, suite, name, saved=False, recover=False):
         self.suite, self.name = suite, name
         self.master, self.slave = os.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack('HHHH', 42, 150, 0, 0))
         self.screen, self.raw = shared.Screen(150, 42), bytearray()
         args = [str(suite.binary), '--cwd', str(suite.root / 'cwd')]
-        if saved:
-            args += ['--session', str(suite.session)]
+        if saved or recover:
+            args += ['--recover-session' if recover else '--session', str(suite.session)]
         args += ['--', '--offline']
         self.p = subprocess.Popen(args, env=suite.env, cwd=suite.root / 'cwd', stdin=self.slave,
                                   stdout=self.slave, stderr=self.slave, start_new_session=True)
@@ -284,6 +285,58 @@ class Suite(shared.Suite):
         print(json.dumps({'scenario': self.root.name, 'history_bytes': len(self.saved_bytes),
                           'first_paint_ms': round(elapsed * 1000, 1)}), flush=True)
 
+    def run_recovery(self):
+        # An interrupted image analysis: 66 MiB of synthetic base64 spread
+        # over ordinary native records, ending at a completed tool result.
+        image = dict(type='image', mimeType='image/jpeg', data='A' * (1 << 20))
+        parent = 'old-answer'
+        with self.session.open('a') as f:
+            for i in range(11):
+                call = f'call-{i}'
+                assistant = self.message('assistant', f'INSPECTION-{i}')
+                assistant.update(stopReason='toolUse')
+                assistant['content'].append(dict(type='toolCall', id=call, name='read', arguments={}))
+                result = dict(role='toolResult', toolName='read', toolCallId=call,
+                              content=[image] * 6, isError=False)
+                for key, msg in [(f'a-{i}', assistant), (f'r-{i}', result)]:
+                    f.write(json.dumps(dict(type='message', id=key, parentId=parent, message=msg)) + '\n')
+                    parent = key
+
+        original = hashlib.sha256(self.session.read_bytes()).digest()
+        failure = self.root / 'fail-state'
+        failure.touch()
+        old = Terminal(self, 'interrupted', saved=True)
+        old.visible('INSPECTION-10')
+        old.submit('NEVER-RESEND')
+        self.wait(lambda: bool(self.wire('gate')), 'old tab acquired its writer')
+        self.release()
+        self.wait(lambda: '只读' in old.text, 'unclean backend must quarantine the original')
+        claim, = (self.registry / 'claims').glob('*.json')
+        before = claim.read_bytes()
+        assert json.loads(before)['Unclean'] and json.loads(before)['Reason']
+        failure.unlink()
+
+        recovered = Terminal(self, 'recovered', recover=True)
+        recovered.visible('INSPECTION-10')
+        assert not self.commands('prompt'), 'recovery replayed an interrupted turn'
+        recovered.submit('CONTINUE')
+        recovered.visible('RESULT-CONTINUE')
+        self.wait(lambda: len(self.commands('get_entries')) >= 2, 'refresh after continuation')
+        path = pathlib.Path(self.wire('start')[-1]['session'])
+        assert path != self.session and path.parent == self.session.parent
+        with path.open() as f:
+            header = json.loads(f.readline())
+        assert header['id'] != 'resume-saved' and header['parentSession'] == str(self.session)
+        assert self.commands('get_entries')[0]['since'] == parent
+        assert all(cmd.get('since') for cmd in self.commands('get_entries')), 'requested full image history'
+        recovered.submit('SECOND')
+        recovered.visible('RESULT-SECOND')
+        assert [p['message'] for p in self.commands('prompt')] == ['CONTINUE', 'SECOND']
+        assert len(self.wire('start')) == 2 and '只读' not in recovered.text
+        assert hashlib.sha256(self.session.read_bytes()).digest() == original
+        assert claim.read_bytes() == before and '只读' in old.text
+        self.checkpoint('66 MiB recovery: intact old history and claim, incremental refresh, two prompts on one new writer')
+
     def run_large_initial(self):
         self.large_history()
         started = time.monotonic()
@@ -395,7 +448,7 @@ def main():
         if not args.binary:
             subprocess.run(['go', 'build', '-o', str(binary), './cmd/pik'], cwd=ROOT, check=True)
         checks = []
-        for name in ('blank_echo', 'initial', 'replace', 'preserve', 'failure', 'large_initial', 'large_sidebar', 'many_turn_sidebar'):
+        for name in ('blank_echo', 'initial', 'replace', 'preserve', 'failure', 'large_initial', 'large_sidebar', 'many_turn_sidebar', 'recovery'):
             folder = root / name
             folder.mkdir()
             suite = Suite(folder, binary)

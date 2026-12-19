@@ -124,7 +124,12 @@ try:
         elif typ == 'get_session_stats':
             data = {'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125, 'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
         elif typ == 'get_commands':
-            data = {'commands': []}
+            data = {'commands': [
+                {'name': 'co', 'description': 'Shared prefix plugin', 'source': 'extension'},
+                {'name': 'fixture-plugin', 'description': 'Fixture plugin command', 'source': 'extension'},
+                {'name': 'fixture-prompt', 'description': 'Fixture prompt template', 'source': 'prompt'},
+                {'name': 'skill:fixture-skill', 'description': 'Fixture skill command', 'source': 'skill'},
+            ]}
         elif typ == 'get_available_models':
             data = {'models': [MODEL, dict(MODEL, id='fixture-second')]}
         elif typ == 'get_available_thinking_levels':
@@ -141,6 +146,10 @@ try:
             MODEL = dict(MODEL, id='fixture-second' if MODEL['id'] == 'fixture-model' else 'fixture-model')
             data = {'model': MODEL, 'thinkingLevel': THINKING}
         elif typ == 'prompt':
+            if c['message'] == '/fixture-plugin login':
+                # Like a polling extension, accept other RPCs (including abort)
+                # without settling this prompt. Tests supply UI events via control.
+                continue
             # Persist and publish a complete synthetic turn; never execute text.
             BUSY = True
             content = [{'type': 'text', 'text': c['message']}] + c.get('images', [])

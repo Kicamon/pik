@@ -85,8 +85,9 @@ func (m *Model) completion(t *tab) []command {
 		}
 		return found[i].Name < found[j].Name
 	})
-	out := make([]command, 0, min(len(found), 64))
-	for _, c := range found[:min(len(found), 64)] {
+	// The menu scrolls; a large skill catalog must not hide later plugins.
+	out := make([]command, 0, len(found))
+	for _, c := range found {
 		out = append(out, c.command)
 	}
 	return out

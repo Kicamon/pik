@@ -219,7 +219,7 @@ func (m *Model) beginSessionAction(origin *tab, d *dialog, value string) tea.Cmd
 	m.sessionActions[a.key] = a
 	a.name = strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(value))
 	origin.dialogs = origin.dialogs[1:]
-	agentDir := m.cfg.AgentDir
+	agentDir, pool := m.cfg.AgentDir, m.pool
 	return func() tea.Msg {
 		result := sessionActionMsg{action: a}
 		if a.client != nil && a.kind == "rename" {
@@ -246,7 +246,7 @@ func (m *Model) beginSessionAction(origin *tab, d *dialog, value string) tea.Cmd
 			return result
 		}
 		if a.client != nil {
-			result.err = a.client.Close()
+			result.err = pool.closeClient(a.client)
 			result.closed = true
 			if result.err != nil {
 				return result
@@ -297,6 +297,8 @@ func (m *Model) finishSessionAction(v sessionActionMsg) tea.Cmd {
 			target.cycle.phase = cycleIdle
 			target.cycle.inflight = 0
 			target.client = nil
+			target.pendingSlash, target.qr = nil, nil
+			target.commands, target.commandCatalog = nil, commandCatalogState{}
 			target.dead = false
 			target.state.Busy, target.state.Compacting, target.working.Active = false, false, false
 			target.sending, target.awaitingStart, target.interruptRequested = false, false, false

@@ -148,49 +148,39 @@ func TestAcquisitionLoserRestoresCapturedDraftWithoutRetry(t *testing.T) {
 	}
 }
 
-func TestReleaseCheckAndReplyStayWithCycle(t *testing.T) {
+func TestIdleBackendStaysAliveAndExplicitCloseWorks(t *testing.T) {
 	m := testModel(t, "")
 	owner := m.current()
 	old, _ := fakeClient(t)
-	current, _ := fakeClient(t)
+	current, wire := fakeClient(t)
 	owner.client = current
 	owner.cycle = sessionCycle{phase: cycleActive, generation: 2, primed: true}
 	owner.resume.authoritative = true
 	owner.setValue("retained draft")
-	stale := releaseCheckMsg{id: owner.id, client: old, generation: 1, revision: owner.revision, idle: true}
-	if m.releaseChecked(stale) != nil {
-		t.Fatal("old check closed new client")
-	}
 	owner.cycle.inflight = 1
 	m.Update(replyMsg{id: owner.id, client: old, generation: 1, op: "prompt", text: "old text", err: errors.New("old outcome")})
 	if owner.editor.Value() != "retained draft" || owner.cycle.inflight != 1 {
 		t.Fatal("old reply changed new cycle")
 	}
 	owner.cycle.inflight = 0
-	v := releaseCheckMsg{id: owner.id, client: current, generation: 2, revision: owner.revision, idle: true}
-	owner.dialogs = []*dialog{{requestID: "question"}}
-	if m.releaseChecked(v) != nil {
-		t.Fatal("release ignored pending extension question")
+	// Idle updates and ticks must keep the backend alive and must not issue
+	// release probes against a fully idle session.
+	_, tickCmd := m.Update(tickMsg(time.Now()))
+	runCloseCommand(tickCmd)
+	_, noticeCmd := m.Update(noticeMsg{id: owner.id, text: "still alive"})
+	runCloseCommand(noticeCmd)
+	if owner.client != current || owner.cycle.phase != cycleActive || owner.dead {
+		t.Fatal("idle update closed the backend")
 	}
-	owner.dialogs = nil
-	owner.state.FollowUp = []string{"queued"}
-	if m.releaseChecked(v) != nil {
-		t.Fatal("release ignored queued input")
+	raw, _ := os.ReadFile(wire)
+	if strings.Contains(string(raw), `"type":"get_state"`) || strings.Contains(string(raw), `"type":"get_commands"`) {
+		t.Fatal("idle update unexpectedly probed the backend")
 	}
-	owner.state.FollowUp = nil
-	owner.revision++
-	if m.releaseChecked(v) != nil {
-		t.Fatal("release ignored an intervening event")
-	}
-	v.revision = owner.revision
-	v.idle, v.reason = false, "background worker"
-	if m.releaseChecked(v) != nil || !strings.Contains(owner.status, "background worker") {
-		t.Fatal("background activity lost its lease or explanation")
-	}
-	v.idle = true
-	closeCmd := m.releaseChecked(v)
+
+	// Explicit close remains the way a tab releases its backend.
+	closeCmd := m.closeCycle(owner)
 	if closeCmd == nil || owner.cycle.phase != cycleClosing || owner.client != current {
-		t.Fatal("release unlocked before actual wait")
+		t.Fatal("explicit close did not wait for actual process exit")
 	}
 	m.closeEventStream(owner, nil)
 	if owner.dead {
@@ -214,7 +204,7 @@ func TestPrimingFailureClosesStartedBackendAndRestoresIntent(t *testing.T) {
 	owner.cycle = sessionCycle{phase: cycleActive, generation: 1, priming: true}
 	owner.resume.pending = true
 	owner.resume.submit = &resumeSubmission{original: "never dispatched"}
-	cmd := m.cyclePrimed(cyclePrimedMsg{id: owner.id, client: client, generation: 1, err: errors.New("unsupported activity capability")})
+	cmd := m.cyclePrimed(cyclePrimedMsg{id: owner.id, client: client, generation: 1, err: errors.New("extension preparation failed")})
 	if cmd == nil || owner.client != client || owner.cycle.phase != cycleClosing || owner.editor.Value() != "never dispatched" || owner.resume.submit != nil {
 		t.Fatal("failed priming lost the backend before closing it")
 	}

@@ -18,14 +18,28 @@ type toastState struct {
 
 func (t *tab) notify(text string) { t.notifyAt(text, time.Now()) }
 func (t *tab) notifyAt(text string, now time.Time) {
-	// Preserve paragraphs while removing terminal commands and normalizing spaces.
-	lines := strings.Split(render.Clean(text), "\n")
+	const maxToastBytes = 64 * 1024
+	text = render.Clean(text)
+	if len(text) <= maxToastBytes {
+		if qr := parseQRNotice(text); qr != nil {
+			t.qr, t.toast = qr, toastState{}
+			if t.pendingSlash != nil {
+				t.pendingSlash.timeout.Stop()
+				t.sending = true // An unrelated agent_settled may have arrived first.
+			}
+			return
+		}
+	}
+	// A status update can accompany a pending scan but must not discard it.
+	if t.pendingSlash == nil {
+		t.qr = nil
+	}
+	lines := strings.Split(text, "\n")
 	for i := range lines {
 		lines[i] = strings.Join(strings.Fields(lines[i]), " ")
 	}
 	text = strings.TrimSpace(strings.Join(lines, "\n"))
 	// Bound retained text without imposing the old single-line display limit.
-	const maxToastBytes = 64 * 1024
 	if len(text) > maxToastBytes {
 		end := maxToastBytes
 		for !utf8.RuneStart(text[end]) {
@@ -45,7 +59,13 @@ func (b toastBox) contains(x, y int) bool {
 	return x >= b.x && x < b.x+b.width && y >= b.y && y < b.y+b.height
 }
 func (m *Model) toastBox(t *tab, now time.Time) (toastBox, bool) {
-	if t.toast.text == "" || !now.Before(t.toast.expires) || m.height < 8 || len(t.dialogs) > 0 {
+	if m.height < 8 || len(t.dialogs) > 0 {
+		return toastBox{}, false
+	}
+	if t.qr != nil {
+		return m.qrBox(t, now), true
+	}
+	if t.toast.text == "" || !now.Before(t.toast.expires) {
 		return toastBox{}, false
 	}
 	width := min(42, m.mainWidth()-2)

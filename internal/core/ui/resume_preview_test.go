@@ -282,7 +282,7 @@ func TestResumeDeferredInputWaitsForAuthorityAndSendsExactlyOnce(t *testing.T) {
 			assertValue(t, other, "other tab")
 			// Body load now needs only state + entries; optional metadata is
 			// independently scheduled and does not delay this captured prompt.
-			n := 4 // state, entries, release-capability discovery, prompt
+			n := 4 // state, entries, extension settings discovery, prompt
 			if busy {
 				n++
 			}

@@ -33,9 +33,13 @@ func UnfinishedFile(path string) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
-	const limit = 64 * 1024 * 1024
-	limited := &io.LimitedReader{R: f, N: limit + 1}
-	reader := bufio.NewReaderSize(limited, 64*1024)
+	// Bound the scan by the observed file size, not a total byte budget.
+	// Each individual record still has the normal JSONL safety limit.
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	reader := bufio.NewReaderSize(io.LimitReader(f, info.Size()), 64*1024)
 	// Sending needs branch topology and completion status, not message bodies,
 	// tool projections, hashes or display items. Retain only these small fields.
 	type inspectionEntry struct {
@@ -45,11 +49,10 @@ func UnfinishedFile(path string) (bool, error) {
 	}
 	index := map[string]inspectionEntry{}
 	leaf := ""
+	var raw []byte
 	for line := 1; ; line++ {
-		raw, readErr := readRecord(reader)
-		if limited.N == 0 {
-			return false, fmt.Errorf("session exceeds 64 MiB inspection limit")
-		}
+		var readErr error
+		raw, readErr = readRecordInto(reader, raw[:0])
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return false, readErr
 		}

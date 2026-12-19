@@ -11,11 +11,11 @@ import (
 
 // Optional metadata never delays committing the authoritative session body.
 type snapshotMetadataMsg struct {
-	id              int
-	revision        uint64
-	client          *rpc.Client
-	file, sourceID  string
-	stats, commands json.RawMessage
+	id             int
+	revision       uint64
+	client         *rpc.Client
+	file, sourceID string
+	stats          json.RawMessage
 }
 
 func (m *Model) snapshotMetadata(t *tab) tea.Cmd {
@@ -29,9 +29,6 @@ func (m *Model) snapshotMetadata(t *tab) tea.Cmd {
 		if raw, err := result.client.Call(ctx, map[string]any{"type": "get_session_stats"}); err == nil {
 			result.stats = raw
 		}
-		if raw, err := result.client.Call(ctx, map[string]any{"type": "get_commands"}); err == nil {
-			result.commands = raw
-		}
 		return result
 	}
 }
@@ -43,14 +40,6 @@ func (m *Model) applySnapshotMetadata(v snapshotMetadataMsg) {
 	if len(v.stats) > 0 {
 		_ = t.state.LoadStats(v.stats)
 	}
-	if len(v.commands) > 0 {
-		var list struct {
-			Commands []command `json:"commands"`
-		}
-		if json.Unmarshal(v.commands, &list) == nil {
-			t.commands = list.Commands
-		}
-	}
-	// Stats and command completion do not change transcript layout. Invalidate
-	// neither its cache nor an in-flight layout when optional metadata arrives.
+	// Optional statistics do not change transcript layout. Invalidate neither
+	// its cache nor an in-flight layout when they arrive.
 }

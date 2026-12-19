@@ -8,7 +8,9 @@ const (
 	// Covers queue slots, retained slice/string headers and growth overhead even
 	// for empty events; tiny frames cannot bypass the memory bound by count.
 	backlogEventOverhead = 256
-	nativeFrameLimit     = 64 * 1024 * 1024
+	// Bound individual RPC records, not the size of a persistent session.
+	// Also allow large in-memory histories and legacy full-history replies.
+	nativeFrameLimit = 128 << 20
 )
 
 type backlogItem[T any] struct {

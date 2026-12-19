@@ -28,9 +28,11 @@ func run() error {
 	fs := flag.NewFlagSet("pik", flag.ContinueOnError)
 	var opts ui.Options
 	var check, cont bool
+	var recoverFile string
 	fs.StringVar(&opts.Cwd, "cwd", cwd, "项目目录")
 	fs.StringVar(&opts.Bin, "pi", "", "Pi 可执行文件，默认使用 PI_BIN 或 PATH")
 	fs.StringVar(&opts.SessionFile, "session", "", "打开原生 Pi 会话 JSONL 文件")
+	fs.StringVar(&recoverFile, "recover-session", "", "校验并打开会话的独立副本，不修改原文件或锁")
 	fs.BoolVar(&opts.NoSession, "no-session", false, "临时会话，不保存历史")
 	fs.BoolVar(&cont, "continue", false, "恢复当前项目最近的会话")
 	fs.BoolVar(&cont, "c", false, "恢复最近的会话")
@@ -79,6 +81,16 @@ func run() error {
 			}
 			cfg.Settings["enabledModels"] = patterns
 		}
+	}
+	if recoverFile != "" {
+		if check || opts.NoSession || opts.SessionFile != "" || cont {
+			return fmt.Errorf("--recover-session 不能与 --check、--no-session、--session 或 --continue 同时使用")
+		}
+		opts.SessionFile, err = session.RecoverCopy(recoverFile)
+		if err != nil {
+			return fmt.Errorf("无法创建会话恢复副本: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "已创建恢复副本：%q（原会话及锁未改动）\n", opts.SessionFile)
 	}
 	if opts.NoSession && (cont || opts.SessionFile != "") {
 		return fmt.Errorf("--no-session 不能与 --continue 或 --session 同时使用")

@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"pi-goui/internal/core/extension"
 	"pi-goui/internal/core/session"
 	rpc "pi-goui/internal/runtime"
 )
@@ -23,16 +23,16 @@ const (
 	cycleClosing
 )
 
-// A tab owns at most one backend cycle. An idle tab is only a disk viewer;
-// presence is advisory, and Start must still acquire the runtime's OS lock.
+// cycleIdle is a disk-only preview. Once started, a backend stays active
+// between turns and keeps its session lease until it is closed.
 type sessionCycle struct {
 	phase           cyclePhase
 	generation      uint64
 	intent          *writeIntent
 	inflight        int
-	checking        bool
 	priming, primed bool
-	checked         time.Time
+	restarting      bool // An interrupted scan or auth change requires a fresh backend for this tab.
+	restartNotice   string
 	presence        rpc.SessionStatus
 	probeErr        error
 	probePending    bool
@@ -58,15 +58,6 @@ type sessionPresenceMsg struct {
 	stampErr   error
 }
 
-type releaseCheckMsg struct {
-	id                   int
-	client               *rpc.Client
-	generation, revision uint64
-	idle                 bool
-	err                  error
-	reason               string
-}
-
 type cycleClosedMsg struct {
 	id         int
 	client     *rpc.Client
@@ -83,32 +74,24 @@ type cyclePrimedMsg struct {
 	err        error
 }
 
-// Register the extension's idle barrier before the first operation can start
-// a run. A later agent_settled alone cannot prove deferred work has finished.
+// Apply per-instance extension settings before dispatching the waiting operation.
 func (m *Model) primeCycle(t *tab) tea.Cmd {
 	if t.cycle.priming || t.client == nil {
 		return nil
 	}
 	prepare := t.extensions.Prepare(t.client)
-	if (m.opts.NoSession || t.cycle.primed) && prepare == nil {
+	if prepare == nil {
 		t.cycle.primed = true
 		t.resume.pending = false
 		return m.runCycleIntent(t)
 	}
 	t.cycle.priming = true
 	v := cyclePrimedMsg{id: t.id, client: t.client, generation: t.cycle.generation}
-	extensions := m.extensions
 	v.refresh = t.cycle.primed
-	checkRelease := !m.opts.NoSession && !v.refresh
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if checkRelease {
-			_, v.err = extensions.CheckRelease(ctx, v.client)
-		}
-		if v.err == nil && prepare != nil {
-			v.commit, v.err = prepare(ctx)
-		}
+		v.commit, v.err = prepare(ctx)
 		return v
 	}
 }
@@ -150,7 +133,8 @@ func (t *tab) ownershipStatus() string {
 			reason = t.cycle.probeErr.Error()
 		}
 		if reason != "" {
-			return "只读 · 无法确认会话归属 · " + reason
+			line, _, _ := strings.Cut(reason, "\n")
+			return "只读 · 无法确认会话归属 · " + line + " · 可用 pik --recover-session 创建副本"
 		}
 		return "只读 · 无法确认会话归属"
 	}
@@ -221,6 +205,12 @@ func (m *Model) beginCycle(t *tab, intent *writeIntent) tea.Cmd {
 		}
 		return nil
 	}
+	// Command discovery may already be starting this backend. Attach one
+	// explicit operation to that startup instead of dropping it or restarting.
+	if t.resume.pending && !t.dead && intent != nil && t.cycle.intent == nil && t.resume.submit == nil {
+		t.cycle.intent = intent
+		return nil
+	}
 	if t.cycle.phase == cycleStarting || t.client != nil || t.cycle.intent != nil {
 		t.notify("操作正在等待会话，已保留草稿")
 		return nil
@@ -228,11 +218,10 @@ func (m *Model) beginCycle(t *tab, intent *writeIntent) tea.Cmd {
 	t.cycle.generation++
 	t.cycle.phase, t.cycle.intent = cycleStarting, intent
 	t.cycle.probePending, t.cycle.previewPending = false, false
-	t.cycle.checking, t.cycle.inflight = false, 0
+	t.cycle.inflight = 0
 	t.cycle.primed, t.cycle.priming = false, false
 	t.cycle.probeErr = nil
 	t.cycle.presence = rpc.SessionStatus{}
-	t.cycle.checked = time.Time{}
 	t.dead, t.resume.failed, t.resume.authoritative = false, false, false
 	t.resume.pending = true
 	t.status = "正在启动 Pi…"
@@ -287,7 +276,7 @@ func (m *Model) cycleOpened(v openedMsg) tea.Cmd {
 	}
 	t.refreshing, t.refreshAgain = false, false
 	t.status = "正在加载当前会话…"
-	return tea.Batch(nextEvent(t), m.refresh(t))
+	return tea.Batch(nextEvent(t), m.refresh(t), m.refreshCommandCatalog(t))
 }
 
 func (m *Model) restoreCycleIntent(t *tab) {
@@ -312,101 +301,12 @@ func (m *Model) runCycleIntent(t *tab) tea.Cmd {
 	return m.flushResumeSubmission(t)
 }
 
-func (t *tab) releaseReady() bool {
-	if t.client == nil || t.dead || t.cycle.phase == cycleStarting || t.cycle.phase == cycleClosing ||
-		t.resume.pending || !t.resume.authoritative || !t.cycle.primed || t.cycle.priming || t.cycle.intent != nil || t.resume.submit != nil ||
-		t.cycle.inflight != 0 || t.extensions.Pending() || t.refreshing || t.ownRunActive() || t.forkPending || t.mutation != nil ||
-		len(t.state.Steering) != 0 || len(t.state.FollowUp) != 0 {
-		return false
-	}
-	for _, d := range t.dialogs {
-		if d.requestID != "" || d.kind == "model" || d.kind == "thinking" || d.kind == "name" {
-			return false
-		}
-	}
-	return !t.footerHover.loading && !t.footerHover.setting
-}
-
-func (m *Model) releaseReady(t *tab) bool {
-	if !t.releaseReady() {
-		return false
-	}
-	for page := &m.inspector; page != nil; page = page.parent {
-		if page.tabID == t.id && extension.InspectorPending(page.content) {
-			return false
-		}
-	}
-	return true
-}
-
-func (m *Model) checkRelease(t *tab, now time.Time) tea.Cmd {
-	// An explicitly non-persistent session has no history from which another
-	// fresh Pi could restore context. Its local process lives until tab close.
-	if m.opts.NoSession || !m.releaseReady(t) || t.cycle.checking || (!t.cycle.checked.IsZero() && now.Sub(t.cycle.checked) < time.Second) {
-		return nil
-	}
-	t.cycle.checking = true
-	v := releaseCheckMsg{id: t.id, client: t.client, generation: t.cycle.generation, revision: t.revision}
-	extensions := m.extensions
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		status, err := extensions.CheckRelease(ctx, v.client)
-		if err != nil {
-			v.err = err
-			return v
-		}
-		if status.Known {
-			v.idle = status.Idle
-			if len(status.Reasons) > 0 {
-				v.reason = status.Reasons[0]
-			}
-			return v
-		}
-		raw, err := v.client.Call(ctx, map[string]any{"type": "get_state"})
-		if err != nil {
-			v.err = err
-			return v
-		}
-		var state struct {
-			Streaming  *bool `json:"isStreaming"`
-			Compacting *bool `json:"isCompacting"`
-			Pending    *int  `json:"pendingMessageCount"`
-		}
-		if err := json.Unmarshal(raw, &state); err != nil || state.Streaming == nil || state.Compacting == nil || state.Pending == nil || *state.Pending < 0 {
-			v.err = errors.New("后端未确认会话空闲")
-			return v
-		}
-		v.idle = !*state.Streaming && !*state.Compacting && *state.Pending == 0
-		return v
-	}
-}
-
-func (m *Model) releaseChecked(v releaseCheckMsg) tea.Cmd {
-	t := m.byID(v.id)
-	if t == nil || t.client != v.client || t.cycle.generation != v.generation {
-		return nil
-	}
-	t.cycle.checking = false
-	t.cycle.checked = time.Now()
-	if !v.idle || v.err != nil || t.revision != v.revision || !m.releaseReady(t) {
-		if t.revision == v.revision && m.releaseReady(t) {
-			if v.err != nil {
-				t.status = "等待后端确认空闲 · " + v.err.Error()
-			} else if v.reason != "" {
-				t.status = "运行中 · " + v.reason
-			}
-		}
-		return nil
-	}
-	return m.closeCycle(t)
-}
-
 func (m *Model) closeCycle(t *tab) tea.Cmd {
 	if t.client == nil || t.cycle.phase == cycleClosing {
 		return nil
 	}
 	t.cycle.phase = cycleClosing
+	t.pendingSlash, t.qr = nil, nil
 	if !t.dead {
 		t.status = "正在关闭会话…"
 	}
@@ -420,12 +320,17 @@ func (m *Model) cycleClosed(v cycleClosedMsg) tea.Cmd {
 	if t == nil || t.client != v.client || t.cycle.generation != v.generation {
 		return nil
 	}
+	restart := t.cycle.restarting
+	notice := t.cycle.restartNotice
+	t.cycle.restarting = false
+	t.cycle.restartNotice = ""
 	t.client = nil
 	// Menu options and outstanding footer requests belong to the old backend.
 	t.footerHover = footerHoverState{}
 	t.footerCatalog = nil
 	t.cycle.phase = cycleIdle
-	t.cycle.inflight, t.cycle.checking = 0, false
+	t.cycle.inflight = 0
+	t.commands, t.commandCatalog = nil, commandCatalogState{}
 	t.cycle.probed = time.Time{}
 	t.cycle.preview = resumePreviewStamp{}
 	t.resume.pending, t.resume.authoritative = false, false
@@ -449,6 +354,15 @@ func (m *Model) cycleClosed(v cycleClosedMsg) tea.Cmd {
 	} else {
 		t.cycle.presence, t.cycle.probeErr = rpc.SessionStatus{}, nil
 		t.status = "Idle"
+		if restart {
+			clear(t.statuses)
+			clear(t.widgets)
+			if notice == "" {
+				notice = "已取消扫码，正在重启当前会话的 Pi"
+			}
+			t.notify(notice)
+			return tea.Batch(m.beginCycle(t, nil), m.focus(t))
+		}
 	}
 	return tea.Batch(m.pollSession(t, time.Now(), true), m.focus(t))
 }

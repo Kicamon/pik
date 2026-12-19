@@ -71,7 +71,10 @@ func TestUIRPCProcess(t *testing.T) {
 		case "get_entries":
 			data = map[string]any{"entries": []any{}, "leafId": nil}
 		case "get_commands":
-			data = map[string]any{"commands": []any{}}
+			data = map[string]any{"commands": []any{
+				map[string]any{"name": "fixture-plugin", "description": "Fixture plugin command", "source": "extension"},
+				map[string]any{"name": "fixture-prompt", "description": "Fixture prompt template", "source": "prompt"},
+			}}
 		case "get_available_models":
 			data = map[string]any{"models": []any{map[string]any{"id": "one", "provider": "fake"}, map[string]any{"id": "two", "provider": "fake"}}}
 		case "get_available_thinking_levels":

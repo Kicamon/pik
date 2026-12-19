@@ -39,8 +39,8 @@ def identity(pid):
 
 
 def idle_screen(text):
-    return ('-- INSERT --' in text or '-- NORMAL --' in text) and not any(label in text for label in (
-        '只读', '正在关闭会话', '正在启动 Pi'))
+    return '空闲' in text and ('-- INSERT --' in text or '-- NORMAL --' in text) and not any(label in text for label in (
+        '正在关闭会话', '正在启动 Pi'))
 
 
 class Terminal:
@@ -92,9 +92,7 @@ class Terminal:
         self.suite.wait(lambda: text in self.text, f'{self.name}: visible {text!r}')
 
     def idle(self):
-        self.suite.wait(lambda: idle_screen(self.text) and all(
-            identity(record['pid']) != record['birth'] for record in self.suite.wire('start')),
-            self.name + ': writer exited and editable UI restored')
+        self.suite.wait(lambda: idle_screen(self.text), self.name + ': UI idle')
 
     def quit(self):
         # A read-only draft stays intact until this explicit close confirmation.
@@ -237,34 +235,57 @@ class Suite:
         a.idle()
         a.visible('ultrafast x8')
         b.visible('fast x2.5')
+        b.visible('只读')
+        for n in range(2):
+            a.submit(f'instance-a-{n}')
+            self.wait(lambda n=n: len(self.wire('mode_at_prompt')) == n+1, 'A did not send on resident backend')
+            observed = self.wire('mode_at_prompt')[-1]
+            assert observed['level'] == 'ultrafast', observed
+            self.control(observed['pid'], 'finish')
+            a.idle()
+            assert identity(observed['pid']) is not None, 'idle closed A backend'
+        assert len({r['pid'] for r in self.wire('mode_at_prompt')}) == 1, 'A restarted between idle prompts'
+        assert json.loads(config.read_text()) == {'level': 'ultrafast'}, 'restore overwrote startup default'
+
+        # Explicitly quit A to release ownership. B's captured instance mode is
+        # fast, while a new process's startup default remains A's ultrafast.
+        a.quit()
+        first = self.wire('start')[0]['pid']
+        self.wait(lambda: identity(first) is None, 'explicit A quit did not release backend')
+        self.wait(lambda: idle_screen(b.text) and '只读' not in b.text, 'B did not become writable')
         for n in range(2):
             b.submit(f'instance-b-{n}')
-            self.wait(lambda: len(self.wire('mode_at_prompt')) == n+1, 'B sent after restoring Mode')
+            self.wait(lambda n=n: len(self.wire('mode_at_prompt')) == 3+n, 'B sent after restoring Mode')
             observed = self.wire('mode_at_prompt')[-1]
             assert observed['level'] == 'fast', observed
+            assert observed['pid'] != first, 'B reused exited A process'
             self.control(observed['pid'], 'finish')
             b.idle()
-        assert len({r['pid'] for r in self.wire('mode_at_prompt')}) == 2, 'expected fresh writers'
+            assert identity(observed['pid']) is not None, 'idle closed B backend'
+        assert len({r['pid'] for r in self.wire('mode_at_prompt')[2:]}) == 1, 'B restarted between idle prompts'
         assert json.loads(config.read_text()) == {'level': 'ultrafast'}, 'restore overwrote startup default'
+        assert not any('session.activity' in req['message'] for req in self.commands('prompt')), 'unexpected idle probe'
         Terminal(self, 'mode-d').visible('ultrafast x8')
-        self.checkpoint('cold Mode, independent running TUIs, fresh writers and next startup default')
+        self.checkpoint('cold Mode display, resident per-instance modes, explicit release and next startup default')
 
     def run_thinking(self):
         owner = Terminal(self, 'thinking-owner', saved=False)
         owner.idle()
         owner.send(b'\x1b[Z')  # Shift+Tab before the first user message
         self.wait(lambda: self.commands('cycle_thinking_level'), 'changed thinking')
-        owner.idle()  # force a fresh RPC for the actual prompt
+        owner.idle()
         assert len(self.wire('start')) == 1 and not self.commands('prompt')
         owner.submit('first-with-high')
         owner.visible('STREAM-first-with-high')
-        setting, prompt = self.wire('start')
+        start, = self.wire('start')
         actual, = self.wire('thinking_at_prompt')
-        assert actual['pid'] == prompt['pid'] != setting['pid'] and actual['level'] == 'high', actual
-        self.control(prompt['pid'], 'finish')
+        assert actual['pid'] == start['pid'] and actual['level'] == 'high', actual
+        self.control(start['pid'], 'finish')
         owner.idle()
+        self.pump(1.2)
+        assert identity(start['pid']) is not None, 'idle closed the backend holding high thinking'
         owner.quit()
-        self.checkpoint('thinking selected in an empty tab survives writer exit and applies to the first prompt')
+        self.checkpoint('thinking selected in an empty tab applies to the first prompt on the resident backend')
 
     def run_fresh(self):
         owner = Terminal(self, 'fresh-owner', saved=False)
@@ -284,24 +305,30 @@ class Suite:
         for terminal in (owner, viewer):
             terminal.visible('RESULT-new-first')
             terminal.idle()
-        self.wait(lambda: not identity(start['pid']), 'first fresh writer exited')
+        self.pump(1.2)
+        assert identity(start['pid']) is not None, 'idle closed the first fresh writer'
+        viewer.visible('只读')
+        assert len(self.wire('start')) == 1, 'idle allowed a second writer'
+        owner.quit()
+        self.wait(lambda: identity(start['pid']) is None, 'explicit owner exit did not stop backend')
+        self.wait(lambda: idle_screen(viewer.text) and '只读' not in viewer.text,
+                  'viewer did not become writable after explicit owner exit')
         assert self.session.read_bytes().startswith(before), 'session identity changed on first persistence'
         viewer.submit('new-second')
         viewer.visible('STREAM-new-second')
-        self.wait(lambda: len(self.wire('start')) == 2, 'fresh session handed off for second run')
+        self.wait(lambda: len(self.wire('start')) == 2, 'released session did not hand off for second run')
         second = self.wire('start')[-1]
         assert second['session'] == str(self.session), 'handoff changed the native history path'
         loaded = [r for r in self.wire('loaded') if r['pid'] == second['pid']]
         assert loaded and 'RESULT-new-first' in loaded[-1]['texts']
         self.control(second['pid'], 'finish')
-        for terminal in (owner, viewer):
-            terminal.visible('RESULT-new-second')
-            terminal.idle()
-        self.wait(lambda: not identity(second['pid']), 'second fresh writer exited')
+        viewer.visible('RESULT-new-second')
+        viewer.idle()
+        self.pump(1.2)
+        assert identity(second['pid']) is not None, 'idle closed the second fresh writer'
         assert [r['message'] for r in self.commands('prompt')] == ['new-first', 'new-second']
-        owner.quit()
         viewer.quit()
-        self.checkpoint('new session locks its preselected path before first write and hands off the same persisted history')
+        self.checkpoint('new session stays owned while idle; explicit owner exit releases its path for the next writer')
 
     def run(self):
         a, b = Terminal(self, 'A'), Terminal(self, 'B')
@@ -328,136 +355,150 @@ class Suite:
         assert 'STREAM-draft-A' not in b.text, 'independent viewer received a live stream'
         b.submit()
         self.pump(.3)
-        assert len(self.commands('prompt')) == 1, 'read-only W forwarded or queued a prompt'
-        assert 'draft-B' in b.editor, 'read-only W consumed the draft'
+        assert len(self.commands('prompt')) == 1, 'read-only submit forwarded or queued a prompt'
+        assert 'draft-B' in b.editor, 'read-only submit consumed the draft'
         self.checkpoint('busy session shows its holder, refuses foreign writes, and preserves independent drafts')
 
-        # Type while A is still working so its completion row remains visible;
-        # editing after completion would dismiss it and mask a handoff regression.
-        a.send('idraft-after-handoff')
         self.control(first, 'finish')
         for terminal in (a, b):
             terminal.visible('RESULT-draft-A')
             terminal.idle()
-        self.wait(lambda: identity(first) is None, 'idle writer exits while both TUIs remain open')
-        assert len(self.commands('prompt')) == 1, 'idle transition automatically submitted a foreign draft'
+        self.pump(1.5)
+        assert identity(first) is not None, 'idle closed the first Pi backend'
+        assert len(self.wire('start')) == 1, 'idle backend was restarted or stolen'
+        b.visible('只读')
         assert 'draft-B' in b.editor
+        assert len(self.commands('prompt')) == 1, 'idle transition automatically submitted a foreign draft'
         assert a.p.poll() is None and b.p.poll() is None
-        self.checkpoint('idle closes Pi and releases ownership; persisted result reaches the viewer without auto-submit')
+        assert re.search(r'✓ \d+ 轮', a.text), 'owner lost its completed working row while idle'
+        self.checkpoint('idle keeps Pi resident; owner retains lock and exposed viewers remain read-only')
 
-        assert re.search(r'✓ \d+ 轮', a.text), 'first owner did not retain its own completed working row'
+        # Explicitly closing the last tab exits A and releases the backend.
+        a.quit()
+        self.wait(lambda: identity(first) is None, 'explicit owner quit did not stop backend')
+        self.wait(lambda: idle_screen(b.text) and '只读' not in b.text,
+                  'viewer did not become writable after explicit owner exit')
+        assert 'draft-B' in b.editor, 'ownership handoff consumed the waiting draft'
         b.submit()
         b.visible('STREAM-draft-B')
-        self.wait(lambda: len(self.wire('start')) == 2, 'second instance starts a fresh writer after idle')
+        self.wait(lambda: len(self.wire('start')) == 2 and len(self.commands('prompt')) == 2,
+                  'explicit release did not hand off to a new writer')
         second = self.wire('start')[-1]['pid']
         assert second != first
         loaded = [r for r in self.wire('loaded') if r['pid'] == second]
         assert loaded and 'RESULT-draft-A' in loaded[-1]['texts'], 'handoff reused stale in-memory history'
-        a.visible('只读')
-        os.kill(b.p.pid, signal.SIGSTOP)
-        self.pump(2.3)
-        a.submit()
-        assert len(self.wire('start')) == 2, 'SIGSTOP allowed a second writer'
-        assert len(self.commands('prompt')) == 2, 'SIGSTOP replayed or accepted a foreign prompt'
-        assert 'draft-after-handoff' in a.editor
-        os.kill(b.p.pid, signal.SIGCONT)
-        self.checkpoint('fresh writer reloads current history; SIGSTOP never permits timeout takeover')
 
         c = Terminal(self, 'C')
         c.visible('RESULT-draft-A')
         c.visible('只读')
+        c.submit()
+        self.pump(.3)
+        assert len(self.commands('prompt')) == 2, 'read-only observer admitted a foreign prompt'
+
+        os.kill(b.p.pid, signal.SIGSTOP)
+        self.pump(2.3)
+        c.submit()
+        assert len(self.wire('start')) == 2, 'SIGSTOP allowed a second writer'
+        assert len(self.commands('prompt')) == 2, 'SIGSTOP replayed or accepted a foreign prompt'
+        os.kill(b.p.pid, signal.SIGCONT)
+        self.checkpoint('fresh writer reloads current history; SIGSTOP never permits timeout takeover')
+
         self.event(second, id='question-1', method='select', title='OWNER-QUESTION', options=['Approve', 'Decline'])
         b.visible('OWNER-QUESTION')
-        assert 'OWNER-QUESTION' not in a.text and 'OWNER-QUESTION' not in c.text
-        b.send('\r')
+        assert 'OWNER-QUESTION' not in c.text
+        b.send(b'\r')
         self.wait(lambda: len(self.commands('extension_ui_response')) == 1, 'owner answers the question once')
         self.control(second, 'finish')
-        for terminal in (a, b, c):
-            terminal.visible('RESULT-draft-B')
+        b.visible('RESULT-draft-B')
+        c.visible('RESULT-draft-B')
+        for terminal in (b, c):
             terminal.idle()
-        self.wait(lambda: identity(second) is None, 'second idle writer exits')
-        assert a.working is None, 'previous owner restored stale completed working statistics after handoff'
-        assert not re.search(r'空闲', a.editor), 'idle appeared in the previous owner working message'
-        assert re.search(r'空闲', a.text), 'previous owner sidebar lost its idle status'
+        self.pump(1.5)
+        assert identity(second) is not None, 'idle closed the second Pi backend'
+        assert len(self.wire('start')) == 2
+        assert c.working is None, 'observer showed completed working statistics for foreign writer'
+        assert not re.search(r'空闲', c.editor), 'idle appeared in the observer working message'
+        assert re.search(r'空闲', c.text), 'observer sidebar lost its idle status'
         assert re.search(r'✓ \d+ 轮', b.text), 'executing owner lost its own completion row'
-        self.checkpoint('foreign writer handoff permanently clears the previous owner completion row without hiding the new owner result')
-        assert 'draft-after-handoff' in a.editor
-        assert len(self.commands('prompt')) == 2
-        self.checkpoint('late viewers read persisted history; questions belong only to the executing TUI')
+        assert len(self.commands('prompt')) == 2 and c.editor.strip()
+        self.checkpoint('late viewers read persisted history, questions stay owner-scoped, and the idle writer stays resident')
 
-        b.send('imust-not-run')
-        a.submit()
-        a.visible('STREAM-draft-after-handoff')
-        self.wait(lambda: len(self.wire('start')) == 3, 'owner starts next execution cycle')
-        third = self.wire('start')[-1]['pid']
-        self.control(third, 'keep_alive_after_eof')
-        self.wait(lambda: any(r['pid'] == third for r in self.wire('keep_alive')), 'fixture armed for parent death')
+        # Continue in the same resident backend, then leave an orphaned writer
+        # after killing its owning TUI. The surviving process must keep its lock.
+        b.send('iorphan-turn')
+        b.submit()
+        b.visible('STREAM-orphan-turn')
+        self.wait(lambda: len(self.commands('prompt')) == 3, 'orphan-turn prompt missing')
+        assert len(self.wire('start')) == 2 and self.wire('start')[-1]['pid'] == second, 'idle backend restarted between runs'
+        self.control(second, 'keep_alive_after_eof')
+        self.wait(lambda: any(r['pid'] == second for r in self.wire('keep_alive')), 'fixture armed for parent death')
         claim_path, = (self.registry / 'claims').glob('*.json')
         old_token = json.loads(claim_path.read_text())['Token']
         lock_inodes = {path.name: (path.stat().st_dev, path.stat().st_ino)
                        for path in (self.registry / 'locks').glob('*.lock')}
-        os.kill(a.p.pid, signal.SIGKILL)
-        self.wait(lambda: a.p.poll() is not None, 'owning TUI killed')
-        self.wait(lambda: any(r['pid'] == third for r in self.wire('orphan')), 'writer survives parent EOF')
-        assert identity(third), 'orphan fixture did not stay alive'
-        b.visible('只读')
-        b.submit()
+        os.kill(b.p.pid, signal.SIGKILL)
+        self.wait(lambda: b.p.poll() is not None, 'owning TUI killed')
+        self.wait(lambda: any(r['pid'] == second for r in self.wire('orphan')), 'writer survives parent EOF')
+        assert identity(second), 'orphan fixture did not stay alive'
+        c.visible('只读')
+        c.submit()
         self.pump(2.3)
-        assert len(self.wire('start')) == 3 and len(self.commands('prompt')) == 3
-        assert 'must-not-run' in b.editor
-        self.checkpoint('parent SIGKILL leaves a surviving writer protected; another TUI cannot steal ownership')
-        os.kill(third, signal.SIGKILL)
-        self.wait(lambda: identity(third) is None, 'orphan fixture stopped')
-        for terminal in (b, c):
-            terminal.idle()
+        assert len(self.wire('start')) == 2 and len(self.commands('prompt')) == 3
+        self.checkpoint('parent SIGKILL leaves its resident writer protected; another TUI cannot steal ownership')
+        os.kill(second, signal.SIGKILL)
+        self.wait(lambda: identity(second) is None, 'orphan fixture stopped')
+        self.wait(lambda: idle_screen(c.text) and '只读' not in c.text,
+                  'orphan exit did not restore writable UI')
         assert not claim_path.exists(), 'dead writer left a stale Claim after recovery'
-        assert len(self.wire('start')) == 3, 'recovery automatically started a writer'
+        assert len(self.wire('start')) == 2, 'recovery automatically started a writer'
         assert len(self.commands('prompt')) == 3, 'interrupted operation or old draft was automatically replayed'
-        assert 'must-not-run' in b.editor, 'automatic recovery consumed the retained draft'
         assert lock_inodes == {path.name: (path.stat().st_dev, path.stat().st_ino)
                                for path in (self.registry / 'locks').glob('*.lock')}, 'recovery replaced a lock inode'
         self.checkpoint('orphan Pi exit automatically clears its stale Claim and restores idle without resending')
 
-        b.send(b'\x03')
-        b.send('recovery-B')
+        c.send(b'\x03')
         c.send('recovery-C')
-        for terminal in (b, c):
+        d = Terminal(self, 'D')
+        d.send('recovery-D')
+        for terminal in (c, d):
             terminal.send(b'\x1b')
             terminal.visible('-- NORMAL --')
         # Both explicit submissions race before either viewer sees the new owner.
-        os.write(b.master, b'W')
         os.write(c.master, b'W')
-        self.wait(lambda: len(self.wire('start')) == 4 and len(self.commands('prompt')) == 4,
+        os.write(d.master, b'W')
+        self.wait(lambda: len(self.wire('start')) == 3 and len(self.commands('prompt')) == 4,
                   'two recovering TUIs admit exactly one new writer')
-        fourth = self.wire('start')[-1]['pid']
+        third = self.wire('start')[-1]['pid']
         message = self.commands('prompt')[-1]['message']
-        assert message in ('recovery-B', 'recovery-C'), message
-        winner, loser = (b, c) if message == 'recovery-B' else (c, b)
-        losing_draft = 'recovery-C' if loser is c else 'recovery-B'
+        assert message in ('recovery-C', 'recovery-D'), message
+        winner, loser = (c, d) if message == 'recovery-C' else (d, c)
+        losing_draft = 'recovery-D' if loser is d else 'recovery-C'
         winner.visible('STREAM-' + message)
         loser.visible('只读')
         assert losing_draft in loser.editor, 'losing contender consumed its unsent draft'
         claim = json.loads(claim_path.read_text())
         assert claim['Token'] != old_token and claim['OwnerPID'] == winner.p.pid
-        assert claim['LauncherPID'] == fourth, 'concurrent recovery damaged the new writer Claim'
+        assert claim['LauncherPID'] == third, 'concurrent recovery damaged the new writer Claim'
         self.pump(1.2)
-        assert len(self.wire('start')) == 4 and len(self.commands('prompt')) == 4
+        assert len(self.wire('start')) == 3 and len(self.commands('prompt')) == 4
         assert json.loads(claim_path.read_text())['Token'] == claim['Token'], 'polling removed the winner Claim'
-        self.control(fourth, 'finish')
-        for terminal in (b, c):
-            terminal.visible('RESULT-' + message)
-            terminal.idle()
-        self.pump(1.2)
+        self.control(third, 'finish')
+        winner.visible('RESULT-' + message)
+        loser.visible('RESULT-' + message)
+        winner.idle()
+        self.pump(1.5)
+        assert identity(third) is not None, 'idle closed the recovery winner backend'
         assert len(self.commands('prompt')) == 4 and losing_draft in loser.editor
         assert lock_inodes == {path.name: (path.stat().st_dev, path.stat().st_ino)
                                for path in (self.registry / 'locks').glob('*.lock')}
         self.checkpoint('simultaneous recovery submissions admit one writer, preserve the loser draft and keep the new Claim safe')
-        # Editable drafts intentionally block Ctrl-D; explicitly clear only after
-        # verifying that recovery and the losing submission both preserved it.
-        loser.send(b'\x03')
-        b.quit()
-        c.quit()
-        assert [r['message'] for r in self.commands('prompt')] == ['draft-A', 'draft-B', 'draft-after-handoff', message]
+        # Close the viewer while it is still read-only. Once the winner
+        # exits, Ctrl+D in that preserved, editable draft is delete-forward.
+        loser.visible('只读')
+        loser.quit()
+        assert identity(third) is not None, 'closing a viewer stopped the writer'
+        winner.quit()
+        assert [r['message'] for r in self.commands('prompt')] == ['draft-A', 'draft-B', 'orphan-turn', message]
         return self.results
 
 

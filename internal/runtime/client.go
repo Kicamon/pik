@@ -449,51 +449,8 @@ func (c *Client) readLoop() {
 	defer close(c.incoming)
 	defer close(c.readDone)
 	defer c.stdout.Close()
-	scanner := bufio.NewScanner(c.stdout)
-	scanner.Buffer(make([]byte, 64*1024), nativeFrameLimit)
-	for scanner.Scan() {
-		raw := bytes.TrimSuffix(scanner.Bytes(), []byte{'\r'})
-		if len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var envelope struct {
-			Type, ID, Command string
-			Message           json.RawMessage
-			Success           bool
-			Fatal             bool
-			Data              json.RawMessage
-			Error             string
-		}
-		if err := json.Unmarshal(raw, &envelope); err != nil {
-			if !c.emit(Event{Err: fmt.Errorf("invalid pi JSONL: %w", err)}) {
-				return
-			}
-			continue
-		}
-		if envelope.Type == "extension_ui_request" && c.extensionReply(raw) {
-			continue
-		}
-		if envelope.Type == "response" && envelope.ID != "" {
-			c.mu.Lock()
-			ch := c.pending[envelope.ID]
-			c.mu.Unlock()
-			if ch != nil {
-				r := reply{data: envelope.Data}
-				if !envelope.Success {
-					r.err = &ResponseError{Command: envelope.Command, Message: envelope.Error}
-				}
-				select {
-				case ch <- r:
-				default:
-				}
-			}
-			continue
-		}
-		if !c.emit(Event{Data: append(json.RawMessage(nil), raw...)}) {
-			return
-		}
-	}
-	if err := scanner.Err(); err != nil && !c.closing.Load() {
+	err := c.readFrames(bufio.NewReaderSize(c.stdout, 64<<10), nativeFrameLimit)
+	if err != io.EOF && !c.closing.Load() {
 		c.setFailure(fmt.Errorf("read pi stdout: %w", err))
 		c.forcedShutdown.Store(true)
 		c.kill()
@@ -504,6 +461,51 @@ func (c *Client) readLoop() {
 	default:
 		c.setFailure(errors.New("pi stdout closed"))
 		c.emit(Event{Err: c.failure()})
+	}
+}
+
+// Only an underlying read failure ends the transport. Invalid and oversized
+// records have a known boundary and must not terminate a session writer.
+func (c *Client) readFrames(reader *bufio.Reader, limit int) error {
+	for {
+		raw, err := readRPCFrame(reader, limit)
+		if err == errFrameTooLarge {
+			if id := responseID(raw); id != "" {
+				c.deliverReply(id, reply{err: err})
+			} else {
+				c.emit(Event{Err: err})
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		raw = bytes.TrimSuffix(raw, []byte{'\r'})
+		if len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		var envelope struct {
+			Type, ID, Command string
+			Success           bool
+			Data              json.RawMessage
+			Error             string
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			c.emit(Event{Err: fmt.Errorf("invalid pi JSONL: %w", err)})
+			continue
+		}
+		if envelope.Type == "extension_ui_request" && c.extensionReply(raw) {
+			continue
+		}
+		if envelope.Type == "response" && envelope.ID != "" {
+			r := reply{data: envelope.Data}
+			if !envelope.Success {
+				r.err = &ResponseError{Command: envelope.Command, Message: envelope.Error}
+			}
+			c.deliverReply(envelope.ID, r)
+			continue
+		}
+		c.emit(Event{Data: append(json.RawMessage(nil), raw...)})
 	}
 }
 
@@ -538,15 +540,13 @@ func (c *Client) finishProcessRead() {
 	}
 }
 
-func (c *Client) emit(e Event) bool {
+func (c *Client) emit(e Event) {
 	select {
 	case c.incoming <- e:
-		return true
 	case <-c.stop:
 		// Close stops presentation, not the backend's final stdout writes.
 		// Keep draining until Wait completes; closing the pipe at this point
 		// could turn a clean dispose/flush into SIGPIPE and an unclean lease.
-		return true
 	}
 }
 

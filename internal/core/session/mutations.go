@@ -50,11 +50,17 @@ func regularSessionPath(path string) (os.FileInfo, error) {
 }
 
 func InspectMutationFile(path, expectedID string) (*MutationFile, error) {
+	return inspectSessionFile(path, expectedID, 512<<20)
+}
+
+// Recovery shares the strict native record and parent validation, but never
+// writes to the source and is not subject to the mutation size limit.
+func inspectSessionFile(path, expectedID string, sizeLimit int64) (*MutationFile, error) {
 	info, err := regularSessionPath(path)
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > 512*1024*1024 {
+	if sizeLimit > 0 && info.Size() > sizeLimit {
 		return nil, errors.New("session exceeds 512 MiB mutation validation limit")
 	}
 	f, err := os.Open(path)
@@ -72,8 +78,9 @@ func InspectMutationFile(path, expectedID string) (*MutationFile, error) {
 	hash := sha256.New()
 	r := bufio.NewReader(io.TeeReader(io.LimitReader(f, info.Size()+1), hash))
 	out := &MutationFile{path: path, info: info, ids: map[string]bool{}}
+	var raw []byte
 	for line := 0; ; line++ {
-		raw, err := readRecord(r)
+		raw, err = readRecordInto(r, raw[:0])
 		if len(raw) == 0 && errors.Is(err, io.EOF) {
 			break
 		}

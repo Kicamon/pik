@@ -16,14 +16,15 @@ import (
 )
 
 var localCommands = []command{
-	{"new", "新建并行会话"}, {"sessions", "切换或恢复会话"}, {"resume", "恢复历史会话"},
-	{"model", "选择模型"}, {"thinking", "设置思考强度"}, {"name", "重命名当前会话"},
-	{"origin", "查看来源会话和分支位置"}, {"files", "切换会话侧栏与文件树"},
-	{"tree", "浏览完整会话树"}, {"fork", "从用户消息创建分支"}, {"compact", "压缩上下文，保留可见历史"},
-	{"setting", "设置主题、侧栏及启动会话"}, {"theme", "选择配色主题"}, {"hotkeys", "查看 Vi 及当前快捷键"}, {"reload", "重新加载快捷键、主题和设置"},
-	{"copy", "复制最近一次回复"}, {"export", "导出 HTML 对话"}, {"attach", "按路径添加图片"}, {"detach", "移除待发送图片"},
-	{"delete", "永久删除此会话（需确认）"},
-	{"close", "关闭当前会话"}, {"quit", "退出并停止所有会话"},
+	{Name: "new", Description: "新建并行会话"}, {Name: "sessions", Description: "切换或恢复会话"}, {Name: "resume", Description: "恢复历史会话"},
+	{Name: "model", Description: "选择模型"}, {Name: "thinking", Description: "设置思考强度"}, {Name: "name", Description: "重命名当前会话"},
+	{Name: "login", Description: "登录 Pi 账号或保存 API Key"}, {Name: "logout", Description: "移除 Pi 保存的登录凭据"},
+	{Name: "origin", Description: "查看来源会话和分支位置"}, {Name: "files", Description: "切换会话侧栏与文件树"},
+	{Name: "tree", Description: "浏览完整会话树"}, {Name: "fork", Description: "从用户消息创建分支"}, {Name: "compact", Description: "压缩上下文，保留可见历史"},
+	{Name: "setting", Description: "设置主题、侧栏及启动会话"}, {Name: "theme", Description: "选择配色主题"}, {Name: "hotkeys", Description: "查看 Vi 及当前快捷键"}, {Name: "reload", Description: "重新加载快捷键、主题和设置"},
+	{Name: "copy", Description: "复制最近一次回复"}, {Name: "export", Description: "导出 HTML 对话"}, {Name: "attach", Description: "按路径添加图片"}, {Name: "detach", Description: "移除待发送图片"},
+	{Name: "delete", Description: "永久删除此会话（需确认）"},
+	{Name: "close", Description: "关闭当前会话"}, {Name: "quit", Description: "退出并停止所有会话"},
 }
 
 func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
@@ -293,6 +294,9 @@ func (m *Model) interrupt(t *tab) tea.Cmd {
 		return nil
 	}
 	t.interruptRequested = true
+	if wait := t.pendingSlash; wait != nil && wait.cancelAfter.IsZero() {
+		wait.cancelAfter = time.Now().Add(500 * time.Millisecond)
+	}
 	m.completionHidden = true
 	m.searching = ""
 	t.selection = transcriptSelection{}
@@ -427,7 +431,7 @@ func (m *Model) submitChecked(t *tab, follow, checked bool) tea.Cmd {
 	if t.readOnly() || t.cycle.phase == cycleClosing || t.mutation != nil {
 		return nil
 	}
-	if t.resume.submit != nil || t.cycle.intent != nil || t.cycle.phase == cycleStarting {
+	if t.resume.submit != nil || t.cycle.intent != nil {
 		t.notify("会话操作尚未完成，草稿已保留")
 		return nil
 	}
@@ -464,12 +468,14 @@ func (m *Model) submitChecked(t *tab, follow, checked bool) tea.Cmd {
 		t.notify("正在读取剪贴板图片，请稍后发送")
 		return nil
 	}
+	// Discovery may already be starting Pi. Only defer real prompts, never
+	// local slash commands, empty drafts or images still being read.
+	if t.resume.pending {
+		return m.deferResumeSubmission(t, follow)
+	}
 	if t.client == nil || t.dead {
 		m.deferResumeSubmission(t, follow)
 		return m.beginCycle(t, nil)
-	}
-	if t.resume.pending {
-		return m.deferResumeSubmission(t, follow)
 	}
 	if t.cycle.primed && (t.cycle.priming || t.extensions.Prepare(t.client) != nil) {
 		m.deferResumeSubmission(t, follow)
@@ -511,8 +517,9 @@ func (m *Model) sendPrompt(t *tab, original string, images []map[string]any, fol
 	t.awaitingStart = true
 	t.follow = true
 	m.completionHidden = false
+	ctx, cancel := t.promptContext(text)
+	wait := t.pendingSlash
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		restoreDraft, raw, err := c.SubmitPrompt(ctx, payload, original, mergePending)
 		if restoreDraft != "" {
@@ -520,7 +527,7 @@ func (m *Model) sendPrompt(t *tab, original string, images []map[string]any, fol
 		}
 		// Unknown completion may omit the runtime recovery text. Keep the
 		// original local draft for manual recovery, never an automatic retry.
-		return replyMsg{id: id, client: c, generation: generation, op: "prompt", data: raw, err: err, text: original, images: images, draftRevision: draftRevision, deferred: !clearEditor, echo: echo}
+		return replyMsg{id: id, client: c, generation: generation, op: "prompt", data: raw, err: err, text: original, images: images, draftRevision: draftRevision, deferred: !clearEditor, echo: echo, slash: wait}
 	}
 }
 func (m *Model) slash(t *tab, text string) (tea.Cmd, bool) {
@@ -612,7 +619,11 @@ func (m *Model) slash(t *tab, text string) (tea.Cmd, bool) {
 		return m.showSettings(t, 0), true
 	case "theme":
 		return m.chooseTheme(t, arg), true
-	case "settings", "scoped-models", "login", "logout", "share", "changelog":
+	case "login":
+		return m.runAuthLogin(t, arg), true
+	case "logout":
+		return m.runAuthLogout(t, arg), true
+	case "settings", "scoped-models", "share", "changelog":
 		t.status = "/" + name + " is a native interactive-pi command, not exposed over RPC. Use pi to manage it."
 		return nil, true
 	}

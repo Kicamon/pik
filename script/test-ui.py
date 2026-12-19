@@ -341,6 +341,72 @@ def file_sidebar(h):
     print('PASS file sidebar: switch, navigation, local preview, quoted @ reference, compact terminal, no backend')
 
 
+def command_catalog_and_idle_backend(h):
+    h.visible('活动')
+    assert not h.pids(), 'opening dashboard started Pi'
+    h.send('/resume')
+    h.visible('/resume')
+    h.pump(.45)
+    assert not h.pids(), 'local slash completion should stay lazy'
+    h.send(b'\x15')
+    h.send('/co')
+    h.visible('› /co  Shared prefix plugin')
+    h.visible('/copy')
+    assert not h.commands('prompt'), 'discovering plugins must not submit a prompt'
+    h.send(b'\x15')
+    h.send('/fixture-pl')
+    h.wait(lambda: bool(h.pids()) and 'fixture-plugin' in h.screen.text,
+           'extension command completion missing for plugin')
+    h.visible('Fixture plugin command')
+    assert 'fixture-prompt' not in h.screen.text and 'skill:fixture-skill' not in h.screen.text
+    h.send(b'\t')
+    h.visible('/fixture-plugin')
+    h.send(b'\x1b'); h.visible('-- NORMAL --'); h.send('W')
+    h.wait(lambda: len(h.commands('prompt')) == 1 and 'Fixture prompt completed' in h.screen.text,
+           'plugin command was not submitted to Pi')
+    assert h.commands('prompt')[0]['command']['message'] == '/fixture-plugin'
+    pid = h.pids()[0]
+    h.pump(1.5)
+    assert alive(pid) and h.pids() == [pid], 'idle must keep Pi backend alive'
+    h.send('i/fixture-p')
+    h.visible('fixture-plugin')
+    h.visible('fixture-prompt')
+    h.send(b'\x15')
+    h.send('second prompt'); h.send(b'\x1b'); h.send('W')
+    h.wait(lambda: len(h.commands('prompt')) == 2, 'second prompt missing')
+    assert h.commands('prompt')[1]['command']['message'] == 'second prompt'
+    assert h.pids() == [pid], 'idle backend was restarted between prompts'
+    h.pump(1.5)
+    assert alive(pid) and h.pids() == [pid], 'backend closed after idle second turn'
+    print('PASS extension command completion and persistent idle backend')
+
+    # An extension may wait inside prompt without ever starting an agent.
+    h.send('i')
+    h.slash('/fixture-plugin login')
+    h.wait(lambda: len(h.commands('prompt')) == 3, 'missing interactive command')
+    assert h.commands('prompt')[-1]['command']['message'] == '/fixture-plugin login'
+    rows = ['▄' * 39] + ['█    ▄▀  ' + '█' * 30] * 19
+    h.control(pid, dict(type='extension_ui_request', method='notify',
+                        message='请扫码：\n\n' + '\n'.join(rows) + '\n\nhttps://example.invalid/test'))
+    h.visible('esc 取消')
+    x,y=h.cell(rows[0])
+    assert [''.join(row[x:x+39]) for row in h.screen.cells[y:y+len(rows)]] == rows
+    h.send('DRAFT_AFTER_SCAN')
+    h.send(b'\x1b')
+    h.wait(lambda: len(h.pids()) == 2 and not alive(pid), 'non-cooperative scan survived Esc')
+    second = h.pids()[1]
+    h.wait(lambda: bool(h.commands('get_entries',second)), 'session was not reopened')
+    assert len(h.commands('abort',pid)) == 1 and not h.commands('prompt',second)
+    starts = [r['argv'] for r in h.wire() if r['kind'] == 'start']
+    assert len({args[args.index('--session')+1] for args in starts}) == 1, 'lost saved session'
+    h.visible('DRAFT_AFTER_SCAN')
+    assert rows[0] not in h.screen.text
+    h.send(b'\x1b'); h.send('W')
+    h.wait(lambda: len(h.commands('prompt',second)) == 1, 'prompt blocked after scan cancellation')
+    assert h.commands('prompt',second)[0]['command']['message'] == 'DRAFT_AFTER_SCAN'
+    print('PASS QR cells, interrupted plugin polling, same session, retained draft, no replay')
+
+
 def acceptance(h):
     h.visible('+ 新建会话'); h.visible('会话统计'); h.visible('󰉖')
     assert 'SESSIONS' not in h.screen.text
@@ -485,6 +551,9 @@ def main():
             finally: h.close()
             tree=root/'file-sidebar';tree.mkdir();h=Harness(binary,tree,dashboard=True)
             try: file_sidebar(h)
+            finally: h.close()
+            cmdroot=root/'commands';cmdroot.mkdir();h=Harness(binary,cmdroot,dashboard=True)
+            try: command_catalog_and_idle_backend(h)
             finally: h.close()
             sandbox=root/'fake';sandbox.mkdir();h=Harness(binary,sandbox)
             try: acceptance(h)

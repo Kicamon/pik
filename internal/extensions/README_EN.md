@@ -30,9 +30,9 @@ This composition entry injects independently owned per-run `NewUsage` observers 
 
 WebUI runs this same TUI inside a browser terminal and reuses these extension implementations; no browser-specific adapter or duplicate extension state is needed.
 
-Direct RPC and session file locks belong in [runtime](../runtime/), not extension composition. Questionnaires and controls act only through the lock-owning TUI; independent read-only viewers cannot forward answers or change backend state. Before closing Pi at idle, the host uses a neutral activity query to confirm workers, compaction and deferred writes have ended. Unknown activity retains ownership with an explicit reason.
+Direct RPC and session file locks belong in [runtime](../runtime/), not extension composition. Questionnaires and controls act only through the lock-owning TUI; independent read-only viewers cannot forward answers or change backend state.
 
-Call [CheckRelease](../core/extension/release.go) once after the initial authoritative state is ready and before executing the write intent, to initialize Pi’s idle barrier; subsequent queries observe completion. `Known=false` permits native-state fallback only when no bridge is installed. An existing bridge with no activity method, an invalid response or a failed query must not appear idle. `Sessions.Pending` and `InspectorPending` also cover admitted frontend extension requests awaiting replies. Update the Go frontend and companion bridges together. Independent background work in third-party extensions must participate in activity observation; native `isIdle` cannot be assumed to include it.
+The session's Pi process keeps running and holds its writer lock between turns. The frontend no longer uses `CheckRelease` to decide when to close Pi. It fetches registered commands through `get_commands` and scopes the list to the current backend, independently of history snapshots.
 
 ## Dependencies and implementation ownership
 

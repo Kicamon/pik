@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -21,6 +22,38 @@ type snapshotMsg struct {
 	file, sourceID string
 	prepared       *session.PreparedSnapshot
 	prepareErr     error
+}
+
+// Large saved histories already exist locally. Ask Pi only for records
+// following a stable, identity-checked prefix and for the authoritative leaf.
+// Never use a disk cursor for a different session or an in-memory backend.
+func liveEntries(ctx context.Context, c *rpc.Client, file, id string) (json.RawMessage, error) {
+	full := func() (json.RawMessage, error) {
+		return c.Call(ctx, map[string]any{"type": "get_entries"})
+	}
+	if file == "" || id == "" || file != c.SessionFile() {
+		return full()
+	}
+	if info, err := os.Lstat(file); err != nil || info.Size() < 16<<20 {
+		return full()
+	}
+	prefix, err := session.ReadEntryPrefix(file, id)
+	if err != nil || prefix.Cursor == "" {
+		return full()
+	}
+	tail, err := c.Call(ctx, map[string]any{"type": "get_entries", "since": prefix.Cursor})
+	if err != nil {
+		var rejected *rpc.ResponseError
+		if errors.As(err, &rejected) {
+			return full() // Unknown cursor or unsupported incremental API.
+		}
+		return nil, err
+	}
+	merged, err := prefix.WithTail(tail)
+	if err != nil {
+		return full() // Never infer Pi's live branch from a missing leafId.
+	}
+	return merged, nil
 }
 
 func (m *Model) refresh(t *tab) tea.Cmd {
@@ -62,7 +95,7 @@ func (m *Model) refresh(t *tab) tea.Cmd {
 				}
 			}
 		}
-		entries, s.err = c.Call(ctx, map[string]any{"type": "get_entries"})
+		entries, s.err = liveEntries(ctx, c, file, current.SessionID)
 		if s.err != nil && file != "" {
 			entries, s.err = session.ReadFile(file)
 		}
@@ -71,7 +104,7 @@ func (m *Model) refresh(t *tab) tea.Cmd {
 			// fetch must not publish only a replacement session identity.
 			return s
 		}
-		// Commit the authoritative body before optional statistics/commands.
+		// Commit the authoritative body before optional statistics.
 		s.prepared, s.prepareErr = preparation.Prepare(state, entries, nil)
 		return s
 	}

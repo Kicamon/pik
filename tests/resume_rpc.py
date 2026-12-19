@@ -19,7 +19,8 @@ HEADER = {'type': 'session', 'version': 3, 'id': 'resume-saved' if SAVED else 'b
           'timestamp': '2026-01-01T00:00:00Z', 'cwd': str(ROOT / 'cwd')}
 ENTRIES = []
 if SESSION.exists() and SESSION.stat().st_size > 0:
-    records = [json.loads(s) for s in SESSION.read_text().splitlines() if s.strip()]
+    with SESSION.open() as src:
+        records = [json.loads(s) for s in src if s.strip()]
     HEADER = records[0]
     ENTRIES = records[1:]
 MODEL = {'id': 'resume-fixture', 'name': 'Resume fixture', 'provider': 'test', 'contextWindow': 200000}
@@ -77,7 +78,10 @@ try:
                     'steeringMessages': [], 'followUpMessages': [],
                     'messageCount': sum(e['type'] == 'message' for e in ENTRIES)}
         elif typ == 'get_entries':
-            data = {'entries': ENTRIES, 'leafId': ENTRIES[-1]['id'] if ENTRIES else None}
+            start = 0
+            if 'since' in req:
+                start = next(i for i, entry in enumerate(ENTRIES) if entry['id'] == req['since']) + 1
+            data = {'entries': ENTRIES[start:], 'leafId': ENTRIES[-1]['id'] if ENTRIES else None}
         elif typ == 'get_messages':
             data = {'messages': [e['message'] for e in ENTRIES if e['type'] == 'message']}
         elif typ == 'get_session_stats':

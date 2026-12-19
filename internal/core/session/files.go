@@ -147,45 +147,17 @@ func readPreviewEntries(path string) (Header, []entry, string, error) {
 }
 
 func readEntries(source io.Reader, path string) (json.RawMessage, error) {
-	r := bufio.NewReaderSize(source, 64*1024)
-	var entries []json.RawMessage
-	var leaf *string
-	line := 0
-	for {
-		raw, err := readRecord(r)
-		line++
-		if len(strings.TrimSpace(string(raw))) > 0 {
-			var e struct{ Type, ID string }
-			parseErr := json.Unmarshal(raw, &e)
-			if parseErr != nil {
-				if errors.Is(err, io.EOF) && strings.Contains(parseErr.Error(), "unexpected end") {
-					break
-				}
-				return nil, fmt.Errorf("%s:%d: %w", path, line, parseErr)
-			}
-			if e.Type != "session" {
-				entries = append(entries, append(json.RawMessage(nil), raw...))
-				if e.ID != "" {
-					id := e.ID
-					leaf = &id
-				}
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
+	p, err := readEntryPrefix(bufio.NewReaderSize(source, 64<<10), path, 0)
+	if err != nil {
+		return nil, err
 	}
-	if entries == nil {
-		entries = []json.RawMessage{}
+	leaf := json.RawMessage("null")
+	if p.Cursor != "" {
+		leaf, _ = json.Marshal(p.Cursor)
 	}
-	return json.Marshal(struct {
-		Entries []json.RawMessage `json:"entries"`
-		LeafID  *string           `json:"leafId"`
-	}{entries, leaf})
+	return p.finish(leaf), nil
 }
+
 func readRecord(r *bufio.Reader) ([]byte, error) {
 	return readRecordInto(r, nil)
 }

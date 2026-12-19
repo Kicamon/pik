@@ -231,7 +231,7 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 		return nil
 	}
 	multiline := d.kind == "editor"
-	textOnly := multiline || d.kind == "input" || d.kind == "name" || d.kind == "session-rename"
+	textOnly := multiline || d.kind == "input" || d.kind == "name" || d.kind == "session-rename" || d.kind == "auth-login"
 	if d.kind == "cwd" && match("tui.input.tab") {
 		return m.completeCwd(d)
 	}
@@ -288,7 +288,7 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 		d.selected = min(d.selected, len(options)-1)
 		selected = options[d.selected]
 		value = selected.Value
-	} else if d.kind != "input" && d.kind != "editor" && d.kind != "name" && d.kind != "session-rename" && d.kind != "cwd" {
+	} else if d.kind != "input" && d.kind != "editor" && d.kind != "name" && d.kind != "session-rename" && d.kind != "cwd" && d.kind != "auth-login" {
 		return nil
 	}
 	if cmd, handled := m.extensionOption(t, d, value); handled {
@@ -347,12 +347,22 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 		return m.requestFork(t, value)
 	case "name":
 		return m.requestCall(t, "set_session_name", map[string]any{"name": value})
+	case "auth-login":
+		return m.runAuthLogin(t, value)
+	case "auth-logout":
+		return m.runAuthLogout(t, value)
 	case "close":
 		if value != "yes" {
 			return nil
 		}
 		return m.closeSession(t)
 	case "confirm":
+		if d.cancelScan != nil {
+			if value == "yes" {
+				return m.cancelScan(t, d.cancelScan, true)
+			}
+			return nil
+		}
 		return respond(t, d, map[string]any{"confirmed": value == "yes"})
 	default:
 		return respond(t, d, map[string]any{"value": value})
@@ -387,7 +397,7 @@ func (m *Model) closeSession(t *tab) tea.Cmd {
 	if index < 0 {
 		return nil
 	}
-	client := t.client
+	client, pool := t.client, m.pool
 	t.editor.Area.Blur()
 	t.selection = transcriptSelection{}
 	for _, d := range t.dialogs {
@@ -404,7 +414,7 @@ func (m *Model) closeSession(t *tab) tea.Cmd {
 	focus := m.activate(m.active)
 	return tea.Batch(focus, func() tea.Msg {
 		if client != nil {
-			_ = client.Close()
+			_ = pool.closeClient(client)
 		}
 		return nil
 	})

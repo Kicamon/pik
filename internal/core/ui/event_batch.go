@@ -105,8 +105,9 @@ func (m *Model) applySingleEvent(t *tab, event rpc.Event) (cmds []tea.Cmd, rende
 	}
 	if env.Type == "agent_start" {
 		t.status = ""
-		t.sending = false
-		t.awaitingStart = false
+		if !t.waitingForScan() {
+			t.sending, t.awaitingStart = false, false
+		}
 		if t.interruptRequested {
 			t.status = "正在中止…"
 			cmds = append(cmds, call(t, "abort", nil))
@@ -119,8 +120,9 @@ func (m *Model) applySingleEvent(t *tab, event rpc.Event) (cmds []tea.Cmd, rende
 			t.saveAssistantStats()
 		}
 		t.status = "Ready"
-		t.sending = false
-		t.awaitingStart, t.interruptRequested = false, false
+		if !t.waitingForScan() {
+			t.sending, t.awaitingStart, t.interruptRequested = false, false, false
+		}
 	}
 	if t != m.current() && (env.Type == "message_end" || env.Type == "agent_settled") {
 		t.unread++

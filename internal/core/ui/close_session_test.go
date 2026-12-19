@@ -151,7 +151,12 @@ func TestExitRespectsDraftRemappingAndModalScope(t *testing.T) {
 func TestCloseSessionLeavesOtherRPCClientUsable(t *testing.T) {
 	m := testModel(t, "")
 	first := m.current()
-	first.client, _ = fakeClient(t)
+	cfg, _ := fakeConfig(t)
+	client, err := m.pool.start(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.client = client
 	second := m.addTab("")
 	second.client, _ = fakeClient(t)
 	m.activate(0)
@@ -165,6 +170,9 @@ func TestCloseSessionLeavesOtherRPCClientUsable(t *testing.T) {
 	}
 	if _, err := second.client.Call(ctx, map[string]any{"type": "get_state"}); err != nil {
 		t.Fatalf("other client stopped: %v", err)
+	}
+	if m.pool.clients[first.client] {
+		t.Fatal("pool retained a closed tab's backend")
 	}
 	if m.current() != second {
 		t.Fatal("remaining client not active")

@@ -321,7 +321,13 @@ func (m *Model) inputCursor(t *tab) *tea.Cursor {
 			return nil
 		}
 		if t.pane != draftPane {
-			return m.paneCursor(t)
+			c := m.paneCursor(t)
+			if c != nil && t.qr != nil {
+				if box, ok := m.toastBox(t, time.Now()); ok && box.contains(c.X-m.mainScreenX(), c.Y) {
+					return nil
+				}
+			}
+			return c
 		}
 	}
 	a := t.editor.Area
@@ -364,6 +370,11 @@ func (m *Model) inputCursor(t *tab) *tea.Cursor {
 	if c.X < 0 || c.X >= m.mainWidth() || c.Y < 0 || c.Y >= m.height {
 		return nil
 	}
+	if t.qr != nil {
+		if box, ok := m.toastBox(t, time.Now()); ok && box.contains(c.X, c.Y) {
+			return nil // Never paint the hardware cursor over a module.
+		}
+	}
 	c.X += m.mainScreenX()
 	return c
 }
@@ -396,6 +407,13 @@ func (m *Model) mouse(v tea.Mouse) tea.Cmd {
 			m.sidebarHistory.tooltip = nil
 			return m.requestRecentDelete(t, box.summary)
 		}
+		return nil
+	}
+	if box, ok := m.toastBox(t, time.Now()); ok && box.contains(v.X, v.Y) {
+		if !t.waitingForScan() {
+			t.toast, t.qr = toastState{}, nil
+		}
+		t.selection.dragging = false
 		return nil
 	}
 	if m.beginPanelResize(v) {
@@ -483,11 +501,6 @@ func (m *Model) mouse(v tea.Mouse) tea.Cmd {
 			}
 			return m.confirmDialog(t, d)
 		}
-		return nil
-	}
-	if box, ok := m.toastBox(t, time.Now()); ok && box.contains(v.X, v.Y) {
-		t.toast = toastState{}
-		t.selection.dragging = false
 		return nil
 	}
 	if _, rect, visible := m.latestButton(t); visible && rect.contains(v.X, v.Y) {

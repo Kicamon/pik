@@ -130,6 +130,8 @@ func (m *Model) paneKey(t *tab, chord string) tea.Cmd {
 		return m.activate((m.active + len(m.tabs) - 1) % len(m.tabs))
 	case match("app.session.next"):
 		return m.activate((m.active + 1) % len(m.tabs))
+	case match("app.interrupt") && t.waitingForScan():
+		return m.interrupt(t)
 	case chord == "i" || match("tui.input.tab"):
 		m.setPane(t, draftPane)
 		if chord == "i" && t.editor.Vi.Mode == input.Normal {
