@@ -118,6 +118,7 @@ func (m *Model) publishDocument(t *tab, doc render.Document) {
 			}
 		}
 	}
+	oldOffset := t.offset
 	t.doc = doc
 	if anchor != "" {
 		for _, block := range doc.Blocks {
@@ -127,22 +128,52 @@ func (m *Model) publishDocument(t *tab, doc render.Document) {
 			}
 		}
 	}
-	// A side-by-side recording retains the parent's immutable selection snapshot.
-	if t.selection.document != t.doc.DocumentRows && !((m.inspector.view().Conversation || m.inspector.parent != nil) && m.inspector.tabID == t.id) {
-		selection := &t.selection
-		a, b := selection.ordered()
-		old := selection.document
-		unchanged := selection.moved && a.line >= 0 && b.line < old.LineCount() && b.line < doc.LineCount()
-		for row := a.line; unchanged && row <= b.line; row++ {
-			before, had := old.Span(row)
-			after, has := doc.Span(row)
-			unchanged = old.Line(row) == doc.Line(row) && had == has && before == after
-		}
-		if unchanged {
-			selection.document = doc.DocumentRows
+	delta := t.offset - oldOffset
+	if t.chatCursor.placed {
+		if t.follow && t.pane == chatPane {
+			t.chatCursor.placed = false
 		} else {
-			*selection = transcriptSelection{}
+			t.chatCursor.line = min(doc.LineCount()-1, max(0, t.chatCursor.line+delta))
 		}
 	}
+	// A side-by-side recording retains the parent's immutable selection snapshot.
+	if !((m.inspector.view().Conversation || m.inspector.parent != nil) && m.inspector.tabID == t.id) {
+		t.selection.rebase(doc.DocumentRows, delta)
+	}
 	m.clampScroll(t)
+}
+
+// Re-anchor a selection when a stream repaints a bubble or inserts earlier
+// rows. Never silently copy different text after folding or replacing history.
+func (s *transcriptSelection) rebase(rows render.DocumentRows, delta int) {
+	if s.document == rows {
+		return
+	}
+	if !s.moved {
+		*s = transcriptSelection{}
+		return
+	}
+	old := *s
+	s.document = rows
+	for _, point := range []*textPoint{&s.anchor, &s.end} {
+		before, _ := old.document.Span(point.line)
+		point.line += delta
+		if point.line < 0 || point.line >= rows.LineCount() {
+			*s = transcriptSelection{}
+			return
+		}
+		after, _ := rows.Span(point.line)
+		point.cell += after.Start - before.Start
+	}
+	a, b := old.ordered()
+	for i := a.line; i <= b.line; i++ {
+		before, had := old.document.Span(i)
+		after, has := rows.Span(i + delta)
+		if before != after || had != has || old.document.Line(i) != rows.Line(i+delta) {
+			if old.text() != s.text() {
+				*s = transcriptSelection{}
+			}
+			break
+		}
+	}
 }

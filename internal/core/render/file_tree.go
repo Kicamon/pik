@@ -12,15 +12,10 @@ import (
 )
 
 // The switch shares the current heading row, keeping session hit targets fixed.
-func SidebarSwitch(files bool, key string, inner int) (label string, start int) {
+func SidebarSwitch(files bool, inner int) (label string, start int) {
 	label = "文件树"
 	if files {
 		label = "会话"
-	}
-	if key != "" && key != "未绑定" {
-		if s := label + " " + oneLine(key); ansi.StringWidth(s)+9 <= inner {
-			label = s
-		}
 	}
 	if ansi.StringWidth(label)+9 > inner {
 		return "", inner
@@ -28,19 +23,19 @@ func SidebarSwitch(files bool, key string, inner int) (label string, start int) 
 	return label, inner - ansi.StringWidth(label)
 }
 
-func sidebarHeading(files bool, key string, inner int, theme config.Theme) string {
+func sidebarHeading(files bool, inner int, theme config.Theme) string {
 	title := "会话统计"
 	if files {
 		title = "文件树"
 	}
-	label, start := SidebarSwitch(files, key, inner)
+	label, start := SidebarSwitch(files, inner)
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Text)).Bold(true).Render(title) +
 		strings.Repeat(" ", max(0, start-ansi.StringWidth(title))) + paint(label, theme.Accent)
 }
 
 const FileTreeStart = 4
 
-func FileTreeCapacity(height int) int { return max(1, height-FileTreeStart-3) }
+func FileTreeCapacity(height int) int { return max(1, height-FileTreeStart-1) }
 
 type FileTreeRow struct {
 	Path, Git     string // slash-separated path relative to this tab's cwd
@@ -48,7 +43,7 @@ type FileTreeRow struct {
 }
 
 type FileTreeView struct {
-	Directory, Key, Notice    string
+	Directory, Notice         string
 	Rows                      []FileTreeRow
 	Offset, Selected, Hovered int
 	Focused                   bool
@@ -60,7 +55,7 @@ func FileSidebar(v FileTreeView, theme config.Theme, width, height int) string {
 	count := fmt.Sprintf("%d/%d", min(len(v.Rows), v.Selected+1), len(v.Rows))
 	root := fit(oneLine(filepath.Base(v.Directory))+"/", max(0, inner-len(count)-1))
 	body := []string{
-		sidebarHeading(true, v.Key, inner, theme),
+		sidebarHeading(true, inner, theme),
 		sidebarPair(root, count, inner, theme), rule,
 	}
 	for i := v.Offset; i < v.Offset+FileTreeCapacity(height); i++ {
@@ -76,17 +71,9 @@ func FileSidebar(v FileTreeView, theme config.Theme, width, height int) string {
 		}
 		body = append(body, line)
 	}
-	hint := "↵ 打开  a 引用  i 输入"
-	if inner < ansi.StringWidth(hint) {
-		hint = "a 引用  i 输入"
-	}
-	if !v.Focused {
-		hint = "点击文件树继续浏览"
-	}
 	if v.Notice != "" && len(v.Rows) > 0 {
-		hint = v.Notice
+		body[2] = paint(fit(v.Notice, inner), theme.Muted)
 	}
-	body = append(body, rule, paint(fit(hint, inner), theme.Muted))
 	return strings.Join(frames.Box("sidebar", body, width, theme), "\n")
 }
 

@@ -14,13 +14,21 @@ import (
 func (b viBuffer) column(p int) int {
 	return uniseg.StringWidth(strings.Join(b.chars[b.start(p):p], ""))
 }
+func (b viBuffer) blockWidth(anchor int) int {
+	a, z := min(anchor, len(b.chars)), b.p
+	x, y := b.column(a), b.column(z)
+	return max(x+max(1, uniseg.StringWidth(b.at(a))), y+max(1, uniseg.StringWidth(b.at(z)))) - min(x, y)
+}
 func (b viBuffer) rectangle(anchor int) []viSpan {
 	a, z := min(anchor, len(b.chars)), b.p
 	x, y := b.column(a), b.column(z)
 	left := min(x, y)
-	right := max(x+max(1, uniseg.StringWidth(b.at(a))), y+max(1, uniseg.StringWidth(b.at(z))))
+	return b.blockSpans(b.start(min(a, z)), max(a, z), left, b.blockWidth(anchor))
+}
+func (b viBuffer) blockSpans(start, bottom, left, width int) []viSpan {
+	right := left + width
 	var spans []viSpan
-	for start := b.start(min(a, z)); start <= max(a, z); {
+	for start <= bottom {
 		end := b.end(start)
 		lo, hi, col := start, start, 0
 		for hi < end && col < right {
@@ -71,11 +79,10 @@ func (m *Editor) blockView(view string) string {
 	return strings.Join(rows, "\n")
 }
 
-func (m *Editor) viBlock(b viBuffer, c viCommand) tea.Cmd {
+func (m *Editor) viBlock(b viBuffer, c viCommand, spans []viSpan) tea.Cmd {
 	v := &m.Vi
-	spans := b.rectangle(v.anchor)
 	switch c.key {
-	case "I", "A", "x", "d", "c", "s", "y", "Y", "r", "p", "P":
+	case "I", "A", "x", "d", "c", "s", "y", "Y", "r", "p", "P", "u", "U", "~", ">", "<", "S":
 	default:
 		return nil
 	}
@@ -105,6 +112,15 @@ func (m *Editor) viBlock(b viBuffer, c viCommand) tea.Cmd {
 		pos += b.off[s.lo] - b.off[last]
 		offsets = append(offsets, pos)
 		switch c.key {
+		case "S":
+			open, close := viSurround(c.surround)
+			out.WriteString(open + pieces[i] + close)
+		case "u", "U", "~":
+			out.WriteString(viCase(pieces[i], c.key))
+		case ">":
+			out.WriteString("  " + pieces[i])
+		case "<":
+			out.WriteString(strings.TrimPrefix(strings.TrimPrefix(pieces[i], " "), " "))
 		case "r":
 			out.WriteString(viRepeat(c.arg, s.hi-s.lo))
 		case "p", "P":
@@ -121,9 +137,6 @@ func (m *Editor) viBlock(b viBuffer, c viCommand) tea.Cmd {
 		copyOnly := c.key == "Y" || c.key == "y"
 		cmd = v.yank(c.reg, viRegister{text: strings.Join(pieces, "\n"), block: true}, !copyOnly)
 		if copyOnly {
-			if c.reg == "" {
-				cmd = tea.SetClipboard(strings.Join(pieces, "\n"))
-			}
 			m.viMove(b, spans[0].lo)
 			return cmd
 		}

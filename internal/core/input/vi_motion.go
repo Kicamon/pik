@@ -85,6 +85,9 @@ func (b viBuffer) kind(i int, big bool) int {
 	if unicode.IsSpace(r) {
 		return 0
 	}
+	if !big && unicode.Is(unicode.Han, r) {
+		return 3
+	}
 	if big || r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) {
 		return 1
 	}
@@ -158,7 +161,23 @@ func (b viBuffer) find(f viFind, count int, again, reverse bool) (int, bool) {
 	return p, true
 }
 
-var viPairs = map[string]string{"(": ")", "[": "]", "{": "}", "<": ">"}
+var viPairs = map[string]string{
+	"(": ")", "[": "]", "{": "}", "<": ">",
+	"“": "”", "‘": "’", "（": "）", "【": "】", "《": "》", "「": "」", "『": "』",
+}
+
+func viDelimiter(key string) bool {
+	switch key {
+	case "b", "B", "\"", "'", "`":
+		return true
+	}
+	for open, close := range viPairs {
+		if key == open || key == close {
+			return true
+		}
+	}
+	return false
+}
 
 func (b viBuffer) pair(p, dir int, open, close string) int {
 	depth := 0
@@ -204,6 +223,8 @@ func (b viBuffer) object(key string, around bool, count int) (viSpan, bool) {
 	p := b.p
 	lo, hi := -1, -1
 	switch key {
+	case "s", "p":
+		return b.unitObject(key, around, count)
 	case "w", "W":
 		kind := func(i int) int { return b.kind(i, key == "W") }
 		if kind(p) < 0 {
@@ -237,17 +258,32 @@ func (b viBuffer) object(key string, around bool, count int) (viSpan, bool) {
 		}
 		return viSpan{lo, hi, false}, true
 	case "\"", "'", "`":
-		escaped := false
-		for i := b.start(p); i < len(b.chars) && b.at(i) != "\n"; i++ {
+		// Pair unescaped quotes within the current paragraph, including
+		// multi-line strings. A count selects successive quoted ranges.
+		start := b.start(p)
+		for start > 0 && b.at(start-2) != "\n" {
+			start = b.start(start - 1)
+		}
+		escaped, opened := false, false
+		for i := start; i < len(b.chars); i++ {
+			if i > p && b.at(i) == "\n" && b.at(i+1) == "\n" {
+				break
+			}
 			if b.at(i) == key && !escaped {
-				if lo < 0 {
-					lo = i
-				} else if i >= p {
-					hi = i
-					break
-				} else {
+				if !opened {
+					if lo < 0 {
+						lo = i
+					}
+				} else if i < p {
 					lo = -1
+				} else {
+					count--
+					if count == 0 {
+						hi = i
+						break
+					}
 				}
+				opened = !opened
 			}
 			escaped = b.at(i) == "\\" && !escaped
 		}
@@ -302,8 +338,19 @@ func (v *ViState) motion(b viBuffer, c viCommand) (target int, inclusive, linewi
 		p = max(b.start(p), p-n)
 	case "l", " ":
 		p = min(b.end(p), p+n)
-	case "0", "^", "H":
+	case "0":
 		p = b.start(p)
+	case "^", "H":
+		p = b.first(p)
+	case "(", ")", "{", "}":
+		p = b.unitMotion(c.key, n)
+	case "n", "N", "*", "#":
+		if c.key == "*" || c.key == "#" {
+			if !v.search.wordAt(b, c.key == "#") {
+				return 0, false, false, false
+			}
+		}
+		p = v.search.match(b, c.key == "N", n)
 	case "enter":
 		p = b.line(p, n)
 	case "$", "L":

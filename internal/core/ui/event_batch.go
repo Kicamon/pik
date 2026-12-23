@@ -121,6 +121,7 @@ func (m *Model) applySingleEvent(t *tab, event rpc.Event) (cmds []tea.Cmd, rende
 		}
 		t.status = "Ready"
 		if !t.waitingForScan() {
+			t.interruptUntil = time.Time{}
 			t.sending, t.awaitingStart, t.interruptRequested = false, false, false
 		}
 	}

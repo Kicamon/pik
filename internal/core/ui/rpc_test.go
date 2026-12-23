@@ -261,9 +261,11 @@ func TestNativeModelKeysReachCorrectRPC(t *testing.T) {
 	tab.client = c
 	tab.state.Model.Provider = "fake"
 	tab.state.Model.ID = "one"
-	reply := m.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})().(replyMsg)
+	press(m, tea.KeyEscape, 0, "")
+	viType(m, " ")
+	reply := m.key(tea.KeyPressMsg{Code: 'm', Text: "m"})().(replyMsg)
 	if reply.op != "get_available_models" {
-		t.Fatal("Ctrl+L not model select")
+		t.Fatal("Space m not model select")
 	}
 	m.Update(reply)
 	if len(tab.dialogs) != 1 || tab.dialogs[0].kind != "model" {

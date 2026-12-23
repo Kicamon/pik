@@ -182,11 +182,11 @@ func (m *Model) inspectorRows() render.DocumentRows {
 		if m.inspector.content != nil {
 			m.inspector.rows = m.inspector.content.Rows(item, m.cfg.Theme, bodyWidth, conversationOptions, toolInspectButton)
 		} else {
-			m.inspector.rows = render.PlainRows(render.ToolResultRows(item, m.cfg.Theme, bodyWidth, m.extensions.Tools))
+			m.inspector.rows = render.ToolRows(render.ToolResultRows(item, m.cfg.Theme, bodyWidth, m.extensions.Tools))
 		}
 		// The title may decode large source arguments too; cache it with rows.
 		m.inspector.title = render.ToolResultTitle(item)
-		m.inspector.selection = transcriptSelection{}
+		m.inspector.selection.rebase(m.inspector.rows, 0)
 	}
 	m.inspector.offset = min(max(0, m.inspector.offset), max(0, inspectorRowCount(m.inspector.rows)-m.inspectorBodyHeight()))
 	return m.inspector.rows
@@ -230,6 +230,13 @@ func (m *Model) inspectorView() string {
 		status := fmt.Sprintf("%d–%d / %d · wheel · Esc", min(count, m.inspector.offset+1), min(count, m.inspector.offset+m.inspectorBodyHeight()), count)
 		if m.inspector.view().Conversation {
 			status = m.inspector.view().Status + " · " + status
+		}
+		if m.inspectorFullscreen() {
+			if m.searching != "" {
+				status = m.searchPrompt()
+			} else if mode := m.readingPane(m.current()).hint(); mode != "" {
+				status = mode + " · " + status
+			}
 		}
 		out = append(out, m.paint(status, m.cfg.Theme.Muted))
 	}
@@ -306,6 +313,13 @@ func (m *Model) inspectorRelease(v tea.Mouse) (tea.Cmd, bool) {
 	if !m.inspector.selection.moved && m.inspector.view().Conversation {
 		m.inspector.selection = transcriptSelection{}
 		return m.conversationClick(v), true
+	}
+	if !m.inspector.selection.moved && !m.inspectorFullscreen() {
+		point := m.inspector.selection.anchor
+		t := m.current()
+		m.setPane(t, detailPane)
+		m.readingPane(t).move(point.line, point.cell)
+		return nil, true
 	}
 	if text := m.inspector.selection.text(); text != "" {
 		return copySelection(m.current(), text), true

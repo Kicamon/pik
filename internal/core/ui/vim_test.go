@@ -31,17 +31,18 @@ func TestGouiEnterAndModelPickerWithDraft(t *testing.T) {
 	if tab.editor.Area.Height() != 2 || tab.sending {
 		t.Fatal("Enter must grow the editor without sending")
 	}
-	if msg := commandResult(m.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})).(replyMsg); msg.op != "get_available_models" {
+	press(m, tea.KeyEscape, 0, "")
+	viType(m, " ")
+	if msg := commandResult(m.key(tea.KeyPressMsg{Code: 'm', Text: "m"})).(replyMsg); msg.op != "get_available_models" {
 		t.Fatal(msg.op)
 	}
-	press(m, tea.KeyEscape, 0, "")
 	viType(m, "ggl")
 	press(m, tea.KeyEnter, 0, "")
 	if tab.editor.Area.Line() != 1 || tab.editor.Area.Column() != 0 || tab.editor.Vi.Mode != input.Normal || tab.sending {
 		t.Fatal("normal Enter should move to the next line's start")
 	}
 	viType(m, "ggvl")
-	if text := clipboardText(t, m.key(tea.KeyPressMsg{Code: 'y', Text: "y"})); text != "中文" {
+	if text := clipboardText(t, m.key(tea.KeyPressMsg{Code: 'y', Mod: tea.ModShift, Text: "Y"})); text != "中文" {
 		t.Fatal(text)
 	}
 	viType(m, "Gp")
@@ -68,7 +69,7 @@ func TestViInsertRemapsAndRealCursor(t *testing.T) {
 		key      rune
 		row, col int
 	}{
-		{'h', 1, 1}, {'k', 0, 1}, {'a', 0, 0}, {'j', 1, 0},
+		{'h', 1, 1}, {'k', 0, 1}, {'a', 0, 0}, {'j', 1, 0}, {'l', 1, 1}, {'e', 1, 2},
 	} {
 		press(m, tc.key, tea.ModCtrl, "")
 		if tab.editor.Area.Line() != tc.row || tab.editor.Area.Column() != tc.col || tab.editor.Value() != "中文\n甲乙" {
@@ -116,7 +117,10 @@ func TestViDispatchRespectsOverridesDialogsAndSessions(t *testing.T) {
 	viType(m, "W")
 	assertValue(t, first, "draftW")
 	m.activate(1)
-	viType(m, "w")
+	if second.editor.Vi.Pending() != "" {
+		t.Fatal("tab switch retained unfinished operator")
+	}
+	viType(m, "dw")
 	assertValue(t, second, "")
 	viType(m, "u")
 	assertValue(t, second, "second")
@@ -137,14 +141,15 @@ func TestViClipboardVisualAndSubmit(t *testing.T) {
 	tab.client = client
 	viType(m, "hello 你好")
 	press(m, tea.KeyEscape, 0, "")
-	viType(m, "0")
+	viType(m, "0Y")
 	if got := clipboardText(t, m.key(tea.KeyPressMsg{Code: 'y', Mod: tea.ModShift, Text: "Y"})); got != "hello 你好\n" {
 		t.Fatal(got)
 	}
-	viType(m, "c")
-	if got := clipboardText(t, m.key(tea.KeyPressMsg{Code: 'a', Text: "a"})); got != "hello 你好" {
-		t.Fatal(got)
+	viType(m, "ca")
+	if tab.editor.Vi.Pending() != "ca" {
+		t.Fatal("ca did not wait for an object")
 	}
+	press(m, tea.KeyEscape, 0, "")
 	viType(m, "wviw")
 	if tab.editor.Area.SelectedText() != "你好" {
 		t.Fatal(tab.editor.Area.SelectedText())
@@ -181,11 +186,11 @@ func TestViVisualBlockAndHistory(t *testing.T) {
 	tab := m.current()
 	tab.history = []string{"older", "last"}
 	tab.setValue("draft")
-	press(m, tea.KeyEscape, 0, "")
 	press(m, tea.KeyUp, 0, "")
 	assertValue(t, tab, "last")
 	press(m, tea.KeyDown, 0, "")
 	assertValue(t, tab, "draft")
+	press(m, tea.KeyEscape, 0, "")
 	if tab.editor.Vi.Mode != input.Normal {
 		t.Fatal("history changed mode")
 	}

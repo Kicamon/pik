@@ -22,7 +22,8 @@ const (
 type ViState struct {
 	Mode        ViMode
 	pending     []string
-	leader      bool
+	saved       viSelection
+	search      viSearch
 	anchor      int
 	blockInsert []int
 	find        viFind
@@ -32,18 +33,24 @@ type ViState struct {
 	last        viCommand
 }
 
+type viSelection struct {
+	mode        ViMode
+	anchor, end int
+}
+
 type viRegister struct {
 	text         string
 	lines, block bool
 }
 
 type viCommand struct {
-	op, key, arg, reg string
-	surround          string
-	visualLines       bool
-	count             int
-	numbered          bool
-	inserted          string // literal payload of a completed insert/change, for dot
+	op, key, arg, reg     string
+	surround              string
+	visualLines           bool
+	blockRows, blockWidth int
+	count                 int
+	numbered              bool
+	inserted              string // literal payload of a completed insert/change, for dot
 }
 
 type viInsertion struct {
@@ -56,6 +63,12 @@ func (v ViState) Visual() bool {
 	return v.Mode == Visual || v.Mode == VisualLine || v.Mode == VisualBlock
 }
 func (v ViState) Pending() string { return strings.Join(v.pending, "") }
+func (v *ViState) CancelPending() { v.pending = nil }
+func (v *ViState) rememberSelection(p int) {
+	if v.Visual() {
+		v.saved = viSelection{v.Mode, v.anchor, p}
+	}
+}
 func (v ViState) Label() string {
 	return [...]string{"INSERT", "NORMAL", "VISUAL", "VISUAL LINE", "VISUAL BLOCK", "REPLACE"}[v.Mode]
 }
@@ -78,17 +91,6 @@ func (v *ViState) parse(key string) (viCommand, bool) {
 		return k
 	}
 	c := viCommand{}
-	if keys[0] == "\"" {
-		pop()
-		c.reg = pop()
-		if c.reg == "" {
-			return c, false
-		}
-		if !strings.Contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+*_\"", c.reg) {
-			v.pending = nil
-			return c, false
-		}
-	}
 	number := func() int {
 		n := 0
 		for len(keys) > 0 && len(keys[0]) == 1 && keys[0] >= "0" && keys[0] <= "9" && (n > 0 || keys[0] != "0") {
@@ -98,12 +100,27 @@ func (v *ViState) parse(key string) (viCommand, bool) {
 		return max(1, n)
 	}
 	c.count = number()
+	if len(keys) > 0 && keys[0] == "\"" {
+		pop()
+		c.reg = pop()
+		if c.reg == "" {
+			return c, false
+		}
+		if !strings.Contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+*_\"", c.reg) {
+			v.pending = nil
+			return c, false
+		}
+		c.count = min(9999, c.count*number())
+	}
 	c.key = pop()
 	if !v.Visual() {
 		if c.key == "g" && len(keys) > 0 && (keys[0] == "U" || keys[0] == "u" || keys[0] == "~") {
 			c.op = pop()
 			c.count = min(9999, c.count*number())
 			c.key = pop()
+		}
+		if c.op == "" && c.key == "Y" {
+			c.key, c.reg = "y", "+"
 		}
 		switch c.key {
 		case "d", "c", "y", ">", "<":
@@ -125,10 +142,16 @@ func (v *ViState) parse(key string) (viCommand, bool) {
 	if c.key == "" {
 		return c, false
 	}
-	// ca is the user's %y+ mapping. vaw followed by c changes an outer word.
-	if c.op == "c" && c.key == "a" {
-		c.op = ""
-		c.key = "ca"
+	if c.op == "" && !v.Visual() && c.key == "r" && len(keys) > 0 && keys[0] == "s" {
+		pop()
+		c.op, c.key = "ds", pop()
+		if c.key == "" {
+			return c, false
+		}
+	}
+	if (c.op == "cs" || c.op == "ds") && !viDelimiter(c.key) {
+		v.pending = nil
+		return c, false
 	}
 	if c.key == "g" || (c.key == " " && c.op == "") {
 		next := pop()
@@ -252,16 +275,23 @@ func (m *Editor) TrackViInsert() {
 func (m *Editor) viEscape() {
 	v := &m.Vi
 	v.pending = nil
+	if v.Visual() {
+		v.rememberSelection(viText(m.snapshot()).p)
+	}
 	m.Area.ClearSelection()
 	if v.Mode == Insert || v.Mode == Replace {
-		m.finishBlock(v.insertion)
-		if ins := v.insertion; ins != nil && ins.before.text != m.Value() {
+		if ins := v.insertion; ins != nil {
 			c := ins.command
+			// Capture only what was typed on the first row, not the gap
+			// between the first and last insertion in the rectangle.
 			c.inserted = piRemovedText(m.Value(), ins.base.text)
+			m.finishBlock(ins)
 			if c.count > 1 && c.op == "" && (c.key == "i" || c.key == "I" || c.key == "a" || c.key == "A") {
 				m.Area.InsertString(viRepeat(c.inserted, c.count-1))
 			}
-			v.record(ins.before, c)
+			if ins.before.text != m.Value() {
+				v.record(ins.before, c)
+			}
 		}
 		v.insertion = nil
 		b := viText(m.snapshot())
@@ -302,20 +332,13 @@ func (m *Editor) undoVi(n int, redo bool) {
 func (m *Editor) ViKey(key string) tea.Cmd {
 	v := &m.Vi
 	m.scrollBrowsing = false
-	// A bare Space is pi-goui's right motion. Keep pik's two leader
-	// shortcuts without waiting for a timeout or swallowing the next key.
-	leader := v.leader
-	v.leader = false
-	if v.Mode == Normal && len(v.pending) == 0 {
-		switch {
-		case leader && key == " " && strings.Contains(m.Value(), "<++>"):
-			key = "  "
-		case leader && key == "c":
-			v.pending = []string{" "}
-		case key == " ":
-			key = "l"
-			v.leader = true
+	if key == "esc" {
+		if v.Pending() != "" {
+			v.CancelPending()
+		} else {
+			m.viEscape()
 		}
+		return nil
 	}
 	if v.Mode == Insert {
 		if v.Pending() == "ctrl+r" {
@@ -333,10 +356,6 @@ func (m *Editor) ViKey(key string) tea.Cmd {
 			v.pending = []string{key}
 			return nil
 		}
-	}
-	if key == "esc" {
-		m.viEscape()
-		return nil
 	}
 	if v.Mode == Insert || key == "" {
 		return nil
@@ -401,7 +420,9 @@ func (m *Editor) viReplace(key string) {
 func (m *Editor) PasteVi(text string) {
 	v := &m.Vi
 	v.pending = nil
-	v.leader = false
+	if v.Visual() {
+		v.rememberSelection(viText(m.snapshot()).p)
+	}
 	if v.Mode == VisualBlock {
 		before := m.snapshot()
 		saved := v.registers[""]
@@ -409,7 +430,8 @@ func (m *Editor) PasteVi(text string) {
 			v.registers = map[string]viRegister{}
 		}
 		v.registers[""] = viRegister{text: text}
-		m.viBlock(viText(before), viCommand{key: "p"})
+		b := viText(before)
+		m.viBlock(b, viCommand{key: "p"}, b.rectangle(v.anchor))
 		v.registers[""] = saved
 		if before.text != m.Value() {
 			v.record(before, viCommand{})

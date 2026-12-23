@@ -4,10 +4,48 @@ import tea "charm.land/bubbletea/v2"
 
 // Preferences belong to the running Model, never to persisted configuration.
 type panelResizeState struct {
-	sidebar, inspector int
-	dragging           bool
-	detail             bool
-	tab                *tab
+	sidebar, inspector, editor int
+	dragging                   bool
+	detail                     bool
+	tab                        *tab
+}
+
+// Adjust only existing splits. The transcript and draft share their width;
+// increasing the height of one takes rows from the other.
+func (m *Model) sizePane(t *tab, key string) bool {
+	main, detail, side := m.paneWidths()
+	r := &m.panelResize
+	switch key {
+	case "up", "down":
+		if t.pane == detailPane {
+			return true
+		}
+		delta := 5
+		if (key == "down") != (t.pane == chatPane) {
+			delta = -delta
+		}
+		r.editor = max(1, min(m.editorContentHeight(t)+delta, m.height-6))
+	case "left", "right":
+		delta := 5
+		if key == "left" {
+			delta = -delta
+		}
+		if t.pane != detailPane {
+			delta = -delta
+		}
+		if detail > 0 {
+			r.inspector = max(20, min(main+detail-40, detail+delta))
+		} else if side > 0 {
+			r.sidebar = max(24, min(main+side-40, side+delta))
+		} else {
+			return true
+		}
+		t.invalidateDocument()
+	default:
+		return false
+	}
+	m.resizeEditor(t)
+	return true
 }
 
 func (m *Model) panelResizeTarget(x, y int) bool {

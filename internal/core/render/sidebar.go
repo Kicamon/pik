@@ -41,7 +41,6 @@ type SidebarQuota struct {
 	Now              time.Time
 }
 type SidebarContext struct {
-	FileTreeKey    string
 	Directory      string
 	Git            *GitStatus
 	Mode           string
@@ -264,7 +263,7 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 	title := func(s string) string {
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Text)).Bold(true).Render(s)
 	}
-	rows := []string{border("╭", "╮"), cell(sidebarHeading(false, ctx.FileTreeKey, inner, theme))}
+	rows := []string{border("╭", "╮"), cell(sidebarHeading(false, inner, theme))}
 	st := state.Stats
 	cache := "—"
 	denominator := float64(st.Input) + float64(st.CacheRead) + float64(st.CacheWrite)

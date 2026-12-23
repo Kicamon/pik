@@ -191,8 +191,8 @@ func TestSelectionSessionResizeAndStreamIsolation(t *testing.T) {
 	m.mouseRelease(tea.Mouse{Button: tea.MouseLeft, X: 5, Y: transcriptTop + 1})
 	m.Update(tickMsg(time.Now()))
 	finishStreamingDocument(m)
-	if first.doc.FullText() == old || first.dirty || first.selection.document.ByteLen() != 0 {
-		t.Fatal("live text was not released after selection ended")
+	if first.doc.FullText() == old || first.dirty || first.selection.document != first.doc.DocumentRows || first.selection.text() != "orig" {
+		t.Fatal("stream refresh did not preserve the selected text on the new snapshot")
 	}
 	// Another session must never inherit either a completed or unfinished drag.
 	first.follow = false

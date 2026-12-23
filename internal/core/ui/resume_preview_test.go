@@ -115,6 +115,7 @@ func TestResumePreviewFailureRetainsHistoryAndUnsentInputs(t *testing.T) {
 
 func TestResumeEarlyKeystrokeIsNotDiscarded(t *testing.T) {
 	m, tab := previewModel(t)
+	viType(m, "i")
 	m.key(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	assertValue(t, tab, "x")
 	// A known invalid history still gates editing as before.
@@ -171,23 +172,31 @@ func TestResumePreviewReadFailureIsNotSuccessfulHistory(t *testing.T) {
 	}
 }
 
-func TestResumeDeferredInputCancelAndClose(t *testing.T) {
+func TestResumeDeferredInputCancel(t *testing.T) {
 	m, tab := previewModel(t)
 	tab.setValue("first")
 	m.submitChecked(tab, false, true)
 	if tab.resume.submit == nil || tab.editor.Value() != "" || tab.sending {
 		t.Fatal("input was not kept as local intent")
 	}
-	m.requestCloseSession(tab, false)
-	if len(tab.dialogs) == 0 {
-		t.Fatal("closing silently discarded pending intent")
-	}
-	tab.dialogs = nil
 	tab.setValue("later")
 	m.interrupt(tab)
 	assertValue(t, tab, "first\n\nlater")
 	if tab.resume.submit != nil {
 		t.Fatal("cancel left a future submission armed")
+	}
+}
+
+func TestResumeDeferredInputClose(t *testing.T) {
+	m, tab := previewModel(t)
+	tab.setValue("pending")
+	m.submitChecked(tab, false, true)
+	if tab.resume.submit == nil {
+		t.Fatal("expected a deferred submission")
+	}
+	viType(m, "i") // Ctrl+d is a half-page motion in Normal.
+	if !runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) || len(tab.dialogs) != 0 || m.byID(tab.id) != nil {
+		t.Fatal("pending submission blocked direct close")
 	}
 }
 

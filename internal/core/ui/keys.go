@@ -27,6 +27,13 @@ var localCommands = []command{
 	{Name: "close", Description: "关闭当前会话"}, {Name: "quit", Description: "退出并停止所有会话"},
 }
 
+const interruptWindow = 750 * time.Millisecond
+
+func (t *tab) canInterrupt() bool {
+	return !t.readOnly() && t.cycle.phase != cycleClosing &&
+		(t.ownRunActive() || t.interruptRequested || t.resume.submit != nil)
+}
+
 func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	defer func() {
 		if next := m.ensureFileCompletion(); next != nil {
@@ -37,43 +44,100 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	if t == nil {
 		return nil
 	}
+	m.cancelViPut()
 	chord := config.KeyChord(k)
 	match := func(action string) bool { return m.cfg.Keys.Match(action, chord) }
+	if k.IsRepeat && k.Code == tea.KeyEscape {
+		return nil
+	}
+	now := time.Now()
+	armed := now.Before(t.interruptUntil)
+	t.interruptUntil = time.Time{} // Any intervening key breaks the pair.
+	if !match("app.interrupt") || len(t.dialogs) > 0 {
+		m.lastEscape = time.Time{}
+	}
 	if len(t.dialogs) > 0 {
 		return m.dialogKey(t, k, chord)
 	}
-	if m.searching == "" && match("app.sidebar.files") {
-		return m.toggleFileTree(t)
+	// Legacy terminals can deliver two adjacent ESC bytes as Alt+Esc.
+	// Leave that chord alone if the user explicitly assigned it.
+	pair := chord == "alt+escape" && m.cfg.Keys.Match("app.interrupt", "escape") && m.cfg.Keys.ViDefault("", chord)
+	if (match("app.interrupt") || pair) && t.canInterrupt() {
+		m.lastEscape = time.Time{}
+		if !pair && chord != "escape" {
+			return m.interrupt(t)
+		}
+		// Exiting an editing mode, a search, a pane or an unfinished command
+		// never counts as the first press of the destructive shortcut.
+		if t.pane == draftPane && t.editor.Vi.Mode == input.Normal && t.editor.Vi.Pending() == "" &&
+			!t.editor.Jumping() && !t.selection.moved && !m.inspector.selection.moved &&
+			m.searching == "" && !m.inspectorOpen() {
+			if armed || pair {
+				return m.interrupt(t)
+			}
+			t.interruptUntil = now.Add(interruptWindow)
+			return nil
+		}
+		if pair {
+			chord = "escape"
+		}
 	}
-	if m.searching == "" && m.movePane(t, chord) {
-		return nil
+	if m.searching != "" {
+		return m.searchKey(t, k, chord)
 	}
-	if t.pane != draftPane && m.searching == "" {
-		return m.paneKey(t, chord)
+	// A compact inspector covers the draft. It is a reader, not a
+	// transparent overlay through which typing can edit or send a prompt.
+	if m.inspectorFullscreen() {
+		if match("app.thinking.toggle") && m.inspector.view().Conversation {
+			m.inspector.content.ToggleThinking()
+			return nil
+		}
+		m.inspectorRows()
+		return m.paneKey(t, chord, viTextKey(k))
 	}
-	if m.inspectorOpen() && k.Code == tea.KeyEscape {
+	if chord == "escape" && t.pane == draftPane && m.inspectorOpen() && !t.editor.Vi.Visual() && t.editor.Vi.Pending() == "" {
 		m.backInspector()
 		return nil
 	}
-	if m.inspector.view().Conversation && (m.inspectorFullscreen() || m.inspectorContains(m.sidebarHistory.pointerX, m.sidebarHistory.pointerY)) {
+	if chord == "escape" && t.pane == draftPane && (t.selection.moved || m.inspector.selection.moved) {
+		t.selection, m.inspector.selection = transcriptSelection{}, transcriptSelection{}
+		return nil
+	}
+	if cmd, handled := m.viWindowKey(t, k, chord); handled {
+		return cmd
+	}
+	if match("app.sidebar.files") && (m.cfg.Keys.Overridden("app.sidebar.files") || t.pane != draftPane || t.editor.Vi.Mode == input.Normal || t.readOnly()) {
+		return m.toggleFileTree(t)
+	}
+	if m.movePane(t, chord) {
+		return nil
+	}
+	if match("tui.altScreen.search") {
+		m.paneVi(t).CancelPending()
+		m.searching, m.search = "find", ""
+		return nil
+	}
+	if t.pane != draftPane {
+		return m.paneKey(t, chord, viTextKey(k))
+	}
+	if m.inspector.view().Conversation && m.inspectorContains(m.sidebarHistory.pointerX, m.sidebarHistory.pointerY) {
 		if match("app.thinking.toggle") {
 			m.inspector.content.ToggleThinking()
 			return nil
 		}
 	}
-	if match("app.interrupt") && (t.ownRunActive() || t.interruptRequested || t.resume.submit != nil) {
-		return m.interrupt(t)
-	}
 	if match("app.exit") && t.readOnly() {
-		return m.requestCloseSession(t, false)
+		return m.closeSession(t)
 	}
-	if match("tui.input.copy") || match("app.message.copy") || (chord == "y" && t.editor.Vi.Mode == input.Normal && t.editor.Vi.Pending() == "" && m.searching == "") {
-		if m.inspectorOpen() {
-			if text := m.inspector.selection.text(); text != "" {
-				return copySelection(t, text)
-			}
+	if match("tui.input.copy") || match("app.message.copy") || ((chord == "y" || chord == "shift+y") && t.editor.Vi.Mode == input.Normal && t.editor.Vi.Pending() == "") {
+		s := &t.selection
+		if m.inspectorOpen() && m.inspector.selection.moved {
+			s = &m.inspector.selection
 		}
-		if text := t.selection.text(); text != "" {
+		if text := s.text(); text != "" {
+			if chord == "y" {
+				return t.editor.YankPane(text, false)
+			}
 			return copySelection(t, text)
 		}
 	}
@@ -89,13 +153,16 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	for _, action := range m.cfg.Keys.Actions() {
 		editing = editing || (strings.HasPrefix(action, "tui.editor.") && match(action))
 	}
-	if (editing || t.editor.Vi.Mode != input.Insert && k.Code != tea.KeyEscape && k.Mod&tea.ModCtrl == 0) && m.searching == "" {
+	if editing || t.editor.Vi.Mode != input.Insert && k.Code != tea.KeyEscape && k.Mod&tea.ModCtrl == 0 {
 		if blocked, cmd := m.gateSession(t); blocked {
 			return cmd
 		}
 	}
-	if m.searching != "" {
-		return m.searchKey(t, k, chord)
+	// A visible completion consumes its own Escape. Do not also leave
+	// Insert or start the interrupt timer in the same key event.
+	if match("tui.select.cancel") && len(m.completion(t)) > 0 {
+		m.completionHidden = true
+		return nil
 	}
 	if cmd, handled := m.vimKey(t, k, chord); handled {
 		return cmd
@@ -108,9 +175,6 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 			return nil
 		case match("tui.select.down"):
 			m.completionIndex = (m.completionIndex + 1) % len(completions)
-			return nil
-		case match("tui.select.cancel"):
-			m.completionHidden = true
 			return nil
 		case match("tui.input.tab"):
 			m.complete(t, completions)
@@ -133,14 +197,17 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	}
 	switch {
 	case match("app.interrupt"):
-		if time.Since(m.lastEscape) < 500*time.Millisecond {
+		if t.canInterrupt() || !t.interruptUntil.IsZero() {
+			return nil
+		}
+		if now.Sub(m.lastEscape) < 500*time.Millisecond {
 			m.lastEscape = time.Time{}
 			if action, _ := m.cfg.Settings["doubleEscapeAction"].(string); action == "fork" {
 				return m.requestCall(t, "get_fork_messages", nil)
 			}
 			return m.requestCall(t, "get_entries", nil)
 		}
-		m.lastEscape = time.Now()
+		m.lastEscape = now
 		return nil
 	case match("app.clear"):
 		if t.editor.Value() != "" || len(t.images) > 0 || t.imagePending > 0 {
@@ -155,8 +222,8 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 		m.lastClear = time.Now()
 		t.status = "再按一次 " + m.hint("app.clear") + " 退出全部会话"
 		return nil
-	case match("app.exit") && (t.editor.Value() == "" || t.readOnly()):
-		return m.requestCloseSession(t, false)
+	case match("app.exit") && t.editor.Value() == "":
+		return m.closeSession(t)
 	case match("app.suspend"):
 		return tea.Suspend
 	case match("app.session.new"):
@@ -234,10 +301,6 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 		return nil
 	case match("tui.altScreen.nextPrompt"):
 		m.promptScroll(t, 1)
-		return nil
-	case match("tui.altScreen.search"):
-		m.searching = "find"
-		m.search = ""
 		return nil
 	case match("tui.input.submit"):
 		// Keep Pi's Enter for completion and dialogs. In a plain draft
@@ -350,6 +413,9 @@ func (m *Model) promptScroll(t *tab, direction int) {
 	}
 }
 func (m *Model) searchKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
+	if m.searching != "find" {
+		return m.viSearchKey(t, k, chord)
+	}
 	match := func(a string) bool { return m.cfg.Keys.Match(a, chord) }
 	switch {
 	case match("tui.altScreen.searchClose"):
@@ -396,7 +462,7 @@ func (m *Model) copyLast(t *tab) tea.Cmd {
 		it := t.state.Items[i]
 		if it.Role == "assistant" && it.Text != "" {
 			t.notify("已复制")
-			return tea.SetClipboard(it.Text)
+			return input.CopyText(it.Text)
 		}
 	}
 	t.notify("还没有可复制的回复")
@@ -414,13 +480,10 @@ func (m *Model) listSessions(t *tab, hideCurrent bool) tea.Cmd {
 	return m.scanHistory(m.tabDirectory(t), time.Now(), id, hideCurrent)
 }
 
-// Starting the next draft resets undo history, not the user's Vi mode.
+// A sent prompt leaves a fresh Normal buffer, even after an explicit submit key.
 func (t *tab) clearSubmittedDraft() {
-	normal := t.editor.Vi.Mode == input.Normal
 	t.setValue("")
-	if normal {
-		t.editor.Vi.Mode = input.Normal
-	}
+	t.editor.Vi.Mode = input.Normal
 }
 
 func (m *Model) submit(t *tab, follow bool) tea.Cmd {
@@ -612,7 +675,7 @@ func (m *Model) slash(t *tab, text string) (tea.Cmd, bool) {
 		}
 		return m.requestDeleteSession(t), true
 	case "close":
-		return m.requestCloseSession(t, true), true
+		return m.closeSession(t), true
 	case "quit", "exit":
 		return tea.Quit, true
 	case "setting":

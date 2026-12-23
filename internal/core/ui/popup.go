@@ -52,13 +52,12 @@ func popupFilter(d *dialog) bool {
 	if input, handled := d.extension.InputMode(); handled {
 		return input
 	}
-	return d.kind != "confirm" && d.kind != "close" && d.kind != "resume" && d.kind != "help" && d.kind != "session-delete" && d.kind != "session-send-confirm" && d.kind != "branch-loading"
+	return d.kind != "confirm" && d.kind != "resume" && d.kind != "help" && d.kind != "session-delete" && d.kind != "session-send-confirm" && d.kind != "branch-loading"
 }
 func popupHelpLines(d *dialog, width int) []string {
 	if p := d.preview; p != nil {
 		if p.width != width || p.lines == nil {
-			p.lines = strings.Split(ansi.Hardwrap(p.text, max(1, width), true), "\n")
-			p.width = width
+			p.wrap(width)
 		}
 		return p.lines
 	}
@@ -108,6 +107,9 @@ func (m *Model) popupGeometry(d *dialog) popupLayout {
 	}
 	// Border + title + footer; help omits filter and uses the content budget.
 	fixed := 4 + len(p.message) + p.inputRows
+	if d.preview != nil {
+		fixed--
+	} // preview uses only the position row
 	if p.textOnly {
 		if d.kind == "editor" {
 			p.inputRows = min(10, max(1, maxHeight-4-len(p.message)))
@@ -239,6 +241,11 @@ func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 			if p.help {
 				if i < len(helpLines) {
 					line = helpLines[i]
+					if d.preview != nil {
+						if lo, hi, ok := d.preview.selection.bounds(line, i); ok {
+							line = ansi.Cut(line, 0, lo) + "\x1b[7m" + ansi.Cut(line, lo, hi) + "\x1b[27m" + ansi.Cut(line, hi, ansi.StringWidth(line))
+						}
+					}
 				}
 			} else if i < len(options) {
 				mark, color := "  ", m.cfg.Theme.Text
@@ -285,12 +292,16 @@ func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 				hint += " ↓"
 			}
 		}
+		if d.preview != nil {
+			if m.searching != "" {
+				hint = m.searchPrompt()
+			} else if mode := m.previewPane(d, p).hint(); mode != "" {
+				hint = mode + "  " + hint
+			}
+		}
 		body = append(body, m.paint(hint, m.cfg.Theme.Muted))
 	}
 	help := m.hint("tui.select.confirm") + " 确认 · " + m.hint("tui.select.cancel") + " 取消"
-	if d.preview != nil {
-		help = "↑↓ 滚动 · a 引用 · Esc 返回"
-	}
 	if d.kind == "cwd" {
 		help = "↑↓ 选择 · " + m.hint("tui.input.tab") + " 补全 · " + help
 	}
@@ -298,7 +309,9 @@ func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 	if d.extension.MultilineInput() {
 		help = m.compactKey("tui.input.newLine", "ctrl+j") + " 换行 · " + help
 	}
-	body = append(body, m.paint(help, m.cfg.Theme.Muted))
+	if d.preview == nil {
+		body = append(body, m.paint(help, m.cfg.Theme.Muted))
+	}
 	// Every row is clipped before framing: plugin labels cannot enlarge the box.
 	rows := []string{m.paint("╭"+strings.Repeat("─", p.width-2)+"╮", m.cfg.Theme.Accent)}
 	for _, line := range strings.Split(fitBox(strings.Join(body, "\n"), p.inner, p.height-2), "\n") {

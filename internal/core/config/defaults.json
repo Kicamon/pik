@@ -95,7 +95,7 @@
   "app.thinking.save": "ctrl+s",
   "app.model.cycleForward": "ctrl+p",
   "app.model.cycleBackward": "shift+ctrl+p",
-  "app.model.select": "ctrl+l",
+  "app.model.select": "space m",
   "app.thinking.toggle": "ctrl+t",
   "app.session.toggleNamedFilter": "ctrl+n",
   "app.editor.external": "ctrl+g",

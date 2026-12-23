@@ -165,6 +165,8 @@ class Suite(shared.Suite):
         return len(re.findall(r'│\s*' + re.escape(text) + r'\s*│', transcript))
 
     def first_send(self, terminal):
+        if '-- NORMAL --' in terminal.editor:
+            terminal.send('i')
         terminal.send('FIRST-INTENT')
         self.wait(lambda: 'FIRST-INTENT' in terminal.editor, 'typing during blocked get_state')
         terminal.send(b'\x1b')
@@ -238,7 +240,8 @@ class Suite(shared.Suite):
         terminal.send('ORIGINAL-BLANK-DRAFT')
         self.select_history(terminal, draft=True)
         self.preview_idle(terminal)
-        terminal.send('HISTORY-LOCAL-DRAFT')
+        terminal.visible('-- NORMAL --')
+        terminal.send('iHISTORY-LOCAL-DRAFT')
         assert not self.wire('start'), 'typing in a preview started Pi'
         terminal.send(b'\x1b[1;5A')  # Default app.session.previous (Ctrl+Up).
         self.wait(lambda: 'ORIGINAL-BLANK-DRAFT' in terminal.editor, 'original blank tab draft preserved')
@@ -342,7 +345,7 @@ class Suite(shared.Suite):
         started = time.monotonic()
         terminal = Terminal(self, 'large-cold', saved=True)
         self.first_paint(terminal, started, 3.0)
-        terminal.send('LARGE-COLD-DRAFT')
+        terminal.send('iLARGE-COLD-DRAFT')
         assert 'LARGE-COLD-DRAFT' in terminal.editor
         terminal.send(b'\x03')  # Clear only the fixture's draft before the send check.
         self.first_send(terminal)
@@ -408,7 +411,7 @@ class Suite(shared.Suite):
         started = time.monotonic()
         os.write(terminal.master, ('\x1b[<0;%d;%dM\x1b[<0;%d;%dm' % (x, y, x, y)).encode())
         self.first_paint(terminal, started, 1.0)
-        terminal.send('LARGE-SIDEBAR-DRAFT')
+        terminal.send('iLARGE-SIDEBAR-DRAFT')
         assert 'LARGE-SIDEBAR-DRAFT' in terminal.editor
         self.checkpoint('large prewarmed sidebar: real mouse click paints promptly without starting Pi during preload')
 

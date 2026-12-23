@@ -139,7 +139,11 @@ func TestScanInterruptAllowsCooperativeCompletion(t *testing.T) {
 	tab.cycle.phase = cycleActive
 	prompt := m.sendPrompt(tab, "/fixture-plugin login", nil, false, true)
 	notifyScan(t, m, tab, 39)
-	ack := commandResult(m.key(tea.KeyPressMsg{Code: tea.KeyEscape})).(replyMsg)
+	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
+	if cmd := m.key(esc); cmd != nil || !tab.waitingForScan() || !tab.pendingSlash.cancelAfter.IsZero() || tab.interruptRequested {
+		t.Fatal("first Escape should leave the QR command running")
+	}
+	ack := commandResult(m.key(esc)).(replyMsg)
 	m.Update(ack)
 	wait := tab.pendingSlash
 	if ack.op != "abort" || wait.cancelAfter.IsZero() || !tab.waitingForScan() {

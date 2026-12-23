@@ -95,13 +95,11 @@ class Terminal:
         self.suite.wait(lambda: idle_screen(self.text), self.name + ': UI idle')
 
     def quit(self):
-        # A read-only draft stays intact until this explicit close confirmation.
+        if '-- NORMAL --' in self.editor and '只读' not in self.text:
+            self.send('i')  # Ctrl+D pages down in Normal.
         self.send(b'\x04')
-        self.suite.wait(lambda: self.p.poll() is not None or '关闭会话' in self.text,
-                        f'{self.name}: exit or draft confirmation')
-        if self.p.poll() is None:
-            self.send(b'\x1b[B\r')
-        self.suite.wait(lambda: self.p.poll() is not None, f'{self.name}: graceful exit')
+        self.suite.wait(lambda: self.p.poll() is not None, f'{self.name}: single Ctrl+D should exit')
+        assert '关闭当前会话？'.encode() not in self.raw, 'unexpected close confirmation'
         assert self.p.returncode == 0, f'{self.name}: exit={self.p.returncode}'
 
 
@@ -340,8 +338,8 @@ class Suite:
         assert not self.registry.exists(), 'read-only browsing created lock metadata'
         self.checkpoint('two independent TUIs browse history without starting Pi or acquiring a lock')
 
-        a.send('draft-A')
-        b.send('draft-B')
+        a.send('idraft-A')
+        b.send('idraft-B')
         assert 'draft-A' in a.editor and 'draft-B' not in a.editor, a.editor
         assert 'draft-B' in b.editor and 'draft-A' not in b.editor, b.editor
         a.submit()
@@ -457,9 +455,9 @@ class Suite:
         self.checkpoint('orphan Pi exit automatically clears its stale Claim and restores idle without resending')
 
         c.send(b'\x03')
-        c.send('recovery-C')
+        c.send('irecovery-C')
         d = Terminal(self, 'D')
-        d.send('recovery-D')
+        d.send('irecovery-D')
         for terminal in (c, d):
             terminal.send(b'\x1b')
             terminal.visible('-- NORMAL --')

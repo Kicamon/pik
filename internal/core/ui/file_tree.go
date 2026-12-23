@@ -4,7 +4,9 @@ import (
 	"context"
 	"maps"
 	"path"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"pi-goui/internal/core/input"
@@ -20,6 +22,8 @@ type fileTree struct {
 	rows             []render.FileTreeRow
 	selected, offset int
 	pending          *treeScan
+	query            string
+	backward         bool
 }
 
 type treeScan struct {
@@ -99,7 +103,7 @@ func (m *Model) receiveTree(job *treeScan) {
 		return
 	}
 	if job.err != nil {
-		tree.notice = "无法读取目录 · r 重试"
+		tree.notice = "无法读取目录"
 		return
 	}
 	if tree.selected < len(tree.rows) {
@@ -137,7 +141,7 @@ func (tree *fileTree) rowAt(y, height int) int {
 func (m *Model) fileTreeView(t *tab, width int) string {
 	tree := &t.tree
 	v := render.FileTreeView{
-		Directory: tree.cwd, Key: m.hint("app.sidebar.files"), Rows: tree.rows, Notice: tree.notice,
+		Directory: tree.cwd, Rows: tree.rows, Notice: tree.notice,
 		Offset: tree.offset, Selected: tree.selected, Hovered: -1, Focused: t.pane == sidePane,
 	}
 	if tree.pending != nil && len(tree.rows) == 0 {
@@ -153,7 +157,7 @@ func (m *Model) sidebarSwitchAt(t *tab, x, y int) bool {
 	if y != 1 || !m.sideContainsX(x, 2) || len(t.dialogs) != 0 || m.searching != "" {
 		return false
 	}
-	_, start := render.SidebarSwitch(t.tree.visible, m.hint("app.sidebar.files"), m.sidebarWidth()-4)
+	_, start := render.SidebarSwitch(t.tree.visible, m.sidebarWidth()-4)
 	return x >= m.sideX()+2+start
 }
 
@@ -162,7 +166,11 @@ func (m *Model) treeKey(t *tab, key string) tea.Cmd {
 	match := func(action string) bool { return m.cfg.Keys.Match(action, key) }
 	switch {
 	case key == "q":
-		return m.toggleFileTree(t)
+		cmd := m.toggleFileTree(t)
+		if m.sidebarWidth() > 0 {
+			m.setPane(t, sidePane)
+		}
+		return cmd
 	case key == "r":
 		tree.dirty = true
 	case key == "j" || match("tui.select.down"):
@@ -173,13 +181,28 @@ func (m *Model) treeKey(t *tab, key string) tea.Cmd {
 		tree.selected -= render.FileTreeCapacity(m.height)
 	case match("tui.select.pageDown"):
 		tree.selected += render.FileTreeCapacity(m.height)
-	case key == "g" || key == "home":
+	case key == "shift+j" || key == "ctrl+d":
+		tree.selected += max(1, render.FileTreeCapacity(m.height)/2)
+	case key == "shift+k" || key == "ctrl+u":
+		tree.selected -= max(1, render.FileTreeCapacity(m.height)/2)
+	case key == "/" || key == "?" || key == "shift+/":
+		m.searching, m.search = "/", ""
+		if key != "/" {
+			m.searching = "?"
+		}
+	case key == "n" || key == "shift+n":
+		tree.find(key == "shift+n")
+	case key == "home":
 		tree.selected = 0
 	case key == "shift+g" || key == "end":
 		tree.selected = len(tree.rows) - 1
 	case tree.selected < len(tree.rows):
 		row := tree.rows[tree.selected]
 		switch {
+		case key == "y":
+			return t.editor.YankPane(row.Path, false)
+		case key == "shift+y":
+			return t.editor.YankPane(filepath.Join(tree.cwd, filepath.FromSlash(row.Path)), true)
 		case key == "a":
 			return m.referenceTreeFile(t, row.Path, row.Dir)
 		case match("tui.select.confirm"):
@@ -206,6 +229,25 @@ func (m *Model) treeKey(t *tab, key string) tea.Cmd {
 	}
 	tree.reveal(m.height)
 	return nil
+}
+
+func (tree *fileTree) find(reverse bool) {
+	if tree.query == "" {
+		return
+	}
+	step := 1
+	if tree.backward != reverse {
+		step = -1
+	}
+	n := len(tree.rows)
+	query := strings.ToLower(tree.query)
+	for k := 1; k <= n; k++ {
+		i := (tree.selected + k*step + n) % n
+		if strings.Contains(strings.ToLower(tree.rows[i].Path), query) {
+			tree.selected = i
+			return
+		}
+	}
 }
 
 func (m *Model) openTreeRow(t *tab, row render.FileTreeRow) tea.Cmd {
@@ -239,6 +281,7 @@ func (m *Model) referenceTreeFile(t *tab, name string, dir bool) tea.Cmd {
 		return cmd
 	}
 	if t.editor.Vi.Mode != input.Insert {
+		t.editor.Vi.CancelPending()
 		t.editor.ViKey("esc")
 		t.editor.ViKey("a")
 	}
@@ -264,6 +307,9 @@ type treePreview struct {
 	cwd, path, text string
 	width           int
 	lines           []string
+	rows            render.DocumentRows
+	cursor          readingCursor
+	selection       transcriptSelection
 }
 type treePreviewMsg struct {
 	id     int

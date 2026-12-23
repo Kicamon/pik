@@ -36,6 +36,11 @@ type Options struct {
 type ContentSpan struct {
 	Start, End int
 	Content    bool
+	// Soft joins this display row to the previous one during selection.
+	// Spaces are word-wrap separators omitted by the terminal renderer.
+	Soft     bool
+	Spaces   int
+	original string
 }
 
 type Document struct {
@@ -320,6 +325,8 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 	var blocks []Block
 	var content []ContentSpan
 	var sectionContent []ContentSpan
+	var messages []messageLayout
+	var toolRanges []toolLayoutRange
 	appendSection := func(rows []string, sectionBlocks []Block) {
 		if len(rows) == 0 {
 			return
@@ -330,6 +337,20 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 				sectionContent = append(sectionContent, ContentSpan{End: ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true})
 			}
 		}
+		for _, msg := range messages {
+			if width >= 8 {
+				msg.start++
+			}
+			msg.annotate(rows, sectionContent)
+		}
+		messages = nil
+		for _, r := range toolRanges {
+			if width >= 8 {
+				r.start++
+			}
+			r.annotate(rows, sectionContent)
+		}
+		toolRanges = nil
 		content = append(content, sectionContent...)
 		sectionContent = nil
 		out = append(out, rows...)
@@ -352,6 +373,7 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 			appendTool := func(it session.Item, available, indent int, childOpts Options) {
 				rows, childBlocks := toolLayout(it, theme, childOpts, available)
 				offset := len(body)
+				toolRanges = append(toolRanges, toolLayoutRange{offset, len(rows), indent})
 				for _, row := range rows {
 					body = append(body, strings.Repeat(" ", indent)+row)
 				}
@@ -439,6 +461,7 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 						if afterToolGroup {
 							offset++
 						}
+						messages = append(messages, messageLayout{offset, len(md), it.Text})
 						bodyTargets = appendMessageTargets(bodyTargets, links, offset, 0)
 						rows = append(rows, md...)
 					}
@@ -496,6 +519,7 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 			if len(body) == 0 {
 				continue
 			}
+			messages = append(messages, messageLayout{0, len(body), item.Text})
 			row, cell := len(out), 0
 			if width >= 8 {
 				title := "你"

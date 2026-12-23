@@ -154,7 +154,7 @@ func TestPopupSizesAndUnsafePluginText(t *testing.T) {
 	tab := m.current()
 	for _, size := range [][2]int{{132, 36}, {100, 28}, {80, 24}, {60, 20}, {20, 8}, {5, 4}, {1, 1}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, kind := range []string{"model", "select", "session", "confirm", "close", "resume", "input", "editor", "help"} {
+		for _, kind := range []string{"model", "select", "session", "confirm", "resume", "input", "editor", "help"} {
 			d := m.newDialog(kind, "Title \x1b]52;c;evil\a 中文", "Long message "+strings.Repeat("wide 👩‍💻 ", 30))
 			d.options = popupOptions(15)
 			d.options[0].Label = "Option \x1b[2J 中文"

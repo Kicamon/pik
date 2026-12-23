@@ -60,7 +60,14 @@ func (m *Model) qrBox(t *tab, now time.Time) toastBox {
 		title = "扫码"
 	}
 	if t.pendingSlash != nil {
-		hint = m.compactKey("app.interrupt", "") + " 取消"
+		key := m.compactKey("app.interrupt", "")
+		if key == "esc" {
+			key = "esc esc"
+			if now.Before(t.interruptUntil) {
+				key = "再按 esc"
+			}
+		}
+		hint = key + " 取消"
 		if t.interruptRequested {
 			hint = "正在中止…"
 		}

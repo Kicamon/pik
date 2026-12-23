@@ -97,7 +97,7 @@ func TestDefaultsAndLoadErrors(t *testing.T) {
 	}
 	put(t, filepath.Join(root, "keybindings.json"), `{"app.model.select":null}`)
 	c, e = Load(t.TempDir())
-	if e == nil || !c.Keys.Match("app.model.select", "ctrl+l") {
+	if e == nil || !c.Keys.Match("app.model.select", "space m") {
 		t.Fatal("invalid binding should report and retain default")
 	}
 	put(t, filepath.Join(root, "keybindings.json"), `{broken`)

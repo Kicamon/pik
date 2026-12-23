@@ -41,7 +41,7 @@ func (m *Model) filtered(d *dialog) []option {
 	if d.kind == "session" {
 		query = strings.TrimSpace(query)
 	}
-	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "session-send-confirm" {
+	if d.kind == "confirm" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "session-send-confirm" {
 		query = ""
 	}
 	var options []option
@@ -164,6 +164,9 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	if d.editor.Jumping() {
 		return d.editor.Update("", k)
 	}
+	if d.preview != nil {
+		return m.previewKey(t, d, k, chord)
+	}
 	if match("tui.select.cancel") {
 		if cmd, handled := m.extensionCancel(t, d); handled {
 			return cmd
@@ -175,22 +178,6 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 		}
 		t.dialogs = t.dialogs[1:]
 		return tea.Batch(respond(t, d, map[string]any{"cancelled": true}), m.focus(t))
-	}
-	if p := d.preview; p != nil {
-		switch {
-		case chord == "a":
-			t.dialogs = t.dialogs[1:]
-			if p.cwd == m.tabDirectory(t) {
-				return m.referenceTreeFile(t, p.path, false)
-			}
-			return m.focus(t)
-		case chord == "q" || match("app.sidebar.files"):
-			t.dialogs = t.dialogs[1:]
-			if match("app.sidebar.files") {
-				return tea.Batch(m.toggleFileTree(t), m.focus(t))
-			}
-			return m.focus(t)
-		}
 	}
 	if d.kind == "session" {
 		switch {
@@ -215,9 +202,9 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	page := max(1, m.popupGeometry(d).count)
 	if d.kind == "help" {
 		switch {
-		case match("tui.select.up") || d.preview != nil && chord == "k":
+		case match("tui.select.up"):
 			d.selected = max(0, d.selected-1)
-		case match("tui.select.down") || d.preview != nil && chord == "j":
+		case match("tui.select.down"):
 			d.selected++
 		case match("tui.select.pageUp"):
 			d.selected = max(0, d.selected-page)
@@ -254,7 +241,7 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	if match("tui.select.confirm") || match("tui.input.submit") {
 		return m.confirmDialog(t, d)
 	}
-	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "session-send-confirm" || d.kind == "branch-loading" {
+	if d.kind == "confirm" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "session-send-confirm" || d.kind == "branch-loading" {
 		return nil
 	}
 	for _, action := range m.cfg.Keys.Actions() {
@@ -351,12 +338,13 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 		return m.runAuthLogin(t, value)
 	case "auth-logout":
 		return m.runAuthLogout(t, value)
-	case "close":
-		if value != "yes" {
+	case "confirm":
+		if d.closeViaVi {
+			if value == "yes" {
+				return m.closeSession(t)
+			}
 			return nil
 		}
-		return m.closeSession(t)
-	case "confirm":
 		if d.cancelScan != nil {
 			if value == "yes" {
 				return m.cancelScan(t, d.cancelScan, true)
@@ -367,17 +355,6 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 	default:
 		return respond(t, d, map[string]any{"value": value})
 	}
-}
-
-// Ctrl+D closes an idle tab directly; /close and in-flight work require consent.
-func (m *Model) requestCloseSession(t *tab, confirm bool) tea.Cmd {
-	if confirm || t.cycle.phase == cycleStarting || t.resume.pending || t.cycle.intent != nil || (t.client != nil && t.cycle.phase == cycleActive && !m.opts.NoSession) || (t.readOnly() && (t.editor.Value() != "" || len(t.images) > 0)) || t.state.Busy || t.state.Compacting || t.sending || t.awaitingStart || t.resume.submit != nil {
-		d := m.newDialog("close", "关闭当前会话？", "保留历史记录，停止运行中的任务并丢弃未发送的草稿。")
-		d.options = []option{{Label: "取消", Value: "no"}, {Label: "关闭会话", Value: "yes"}}
-		t.dialogs = append(t.dialogs, d)
-		return m.focus(t)
-	}
-	return m.closeSession(t)
 }
 
 // Remove only this tab. Pending openedMsg handlers close any client whose tab

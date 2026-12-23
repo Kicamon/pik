@@ -79,7 +79,15 @@ func (m *Model) resizeEditor(t *tab) {
 	// Let Bubbles count its actual soft-wrapped rows and clamp its viewport after
 	// edits; setting a larger fixed height alone leaves the old scroll offset.
 	t.editor.Area.SetStyles(m.editorStyles())
-	t.editor.Resize(max(1, m.mainWidth()-4), max(1, min(5, m.height-6)))
+	limit := m.panelResize.editor
+	if limit == 0 {
+		limit = 5
+	}
+	limit = max(1, min(limit, m.height-6))
+	t.editor.Resize(max(1, m.mainWidth()-4), limit)
+	if m.panelResize.editor > 0 {
+		t.editor.Area.SetHeight(limit)
+	}
 	t.editor.Area.Placeholder = "输入消息…  /命令  @文件"
 	if t.editor.Vi.Mode == input.Normal {
 		t.editor.Area.Placeholder = "按 i 继续输入…"
@@ -219,7 +227,7 @@ func (m *Model) View() tea.View {
 		}
 		rows := []string{m.transcriptViewport(t, text, t.doc.LineCount(), height)}
 		if m.searching != "" {
-			rows = append(rows, m.paint(fitLine(" 查找："+m.search+"▏  · Enter 下一项 / Esc 关闭", w), theme.Accent))
+			rows = append(rows, m.paint(fitLine(m.searchPrompt(), w), theme.Accent))
 		}
 		for _, line := range m.extraLines(t) {
 			rows = append(rows, fitLine(line, w))
@@ -317,6 +325,12 @@ func joinPaneRows(left, right string) string {
 // A painted cursor alone does not update the terminal's IME anchor.
 func (m *Model) inputCursor(t *tab) *tea.Cursor {
 	if len(t.dialogs) == 0 {
+		if m.inspectorFullscreen() && m.inspector.cursor.placed && m.searching == "" && m.inspectorBodyHeight() > 0 {
+			point := m.readingPane(t).visiblePoint()
+			c := tea.NewCursor(min(m.width-1, m.inspectorInset()+point.cell), 2+point.line-m.inspector.offset)
+			c.Shape, c.Blink = tea.CursorBlock, false
+			return c
+		}
 		if m.inspectorFullscreen() || m.searching != "" {
 			return nil
 		}
@@ -336,6 +350,12 @@ func (m *Model) inputCursor(t *tab) *tea.Cursor {
 	if len(t.dialogs) > 0 {
 		d := t.dialogs[0]
 		p := m.popupGeometry(d)
+		if d.preview != nil && p.framed && p.height > 0 && m.searching == "" {
+			point := m.previewPane(d, p).visiblePoint()
+			c := tea.NewCursor(m.mainScreenX()+p.x+2+min(point.cell, p.inner-1), p.optionY+point.line-p.start)
+			c.Shape, c.Blink = tea.CursorBlock, false
+			return c
+		}
 		if p.inputRows == 0 || p.height == 0 {
 			return nil
 		}
@@ -382,6 +402,9 @@ func (m *Model) inputCursor(t *tab) *tea.Cursor {
 func (m *Model) mouse(v tea.Mouse) tea.Cmd {
 	t := m.current()
 	if t == nil {
+		return nil
+	}
+	if m.searching != "" {
 		return nil
 	}
 	if v.Button == tea.MouseRight && t.tree.visible && len(t.dialogs) == 0 && m.searching == "" && m.sideContainsX(v.X, 2) {
@@ -435,7 +458,8 @@ func (m *Model) mouse(v tea.Mouse) tea.Cmd {
 	}
 	if t.pane != draftPane && len(t.dialogs) == 0 && v.X >= 0 && v.X < m.mainWidth() {
 		if t.pane == chatPane && v.Y >= transcriptTop && v.Y < transcriptTop+m.transcriptHeight(t) {
-			t.chatCursor = readingCursor{textPoint: m.transcriptPoint(t, v.X, v.Y), placed: true}
+			t.chatCursor.vi.CancelPending()
+			t.chatCursor.textPoint, t.chatCursor.placed = m.transcriptPoint(t, v.X, v.Y), true
 		} else {
 			m.setPane(t, draftPane)
 		}
@@ -469,20 +493,7 @@ func (m *Model) mouse(v tea.Mouse) tea.Cmd {
 			start, length := render.SidebarSessionCloseButton(max(0, m.sidebarWidth()-4))
 			closeX := m.sideX() + 2 + start
 			if len(t.dialogs) == 0 && row%render.SidebarSessionRows == 0 && length > 0 && v.X >= closeX && v.X < closeX+length {
-				target := m.tabs[idx]
-				if target.state.Busy || target.state.Compacting || target.sending || target.awaitingStart {
-					focus := m.activate(idx)
-					closeCmd := m.requestCloseSession(target, false)
-					// A background task may already be asking a question. Show
-					// the close confirmation first, preserving it on cancellation.
-					if n := len(target.dialogs); n > 1 {
-						confirmation := target.dialogs[n-1]
-						copy(target.dialogs[1:], target.dialogs[:n-1])
-						target.dialogs[0] = confirmation
-					}
-					return tea.Batch(focus, closeCmd, m.focus(target))
-				}
-				return m.requestCloseSession(target, false)
+				return m.closeSession(m.tabs[idx])
 			}
 			return m.activate(idx)
 		}

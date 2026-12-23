@@ -61,8 +61,8 @@ func TestExitClosesOnlySelectedIdleSession(t *testing.T) {
 		})
 	}
 }
-func TestExitBusySessionRequiresConsent(t *testing.T) {
-	for _, phase := range []string{"busy", "compacting", "sending"} {
+func TestExitBusySessionClosesImmediately(t *testing.T) {
+	for _, phase := range []string{"busy", "compacting", "sending", "awaitingStart"} {
 		t.Run(phase, func(t *testing.T) {
 			m := testModel(t, "")
 			m.addTab("")
@@ -74,24 +74,43 @@ func TestExitBusySessionRequiresConsent(t *testing.T) {
 				target.state.Compacting = true
 			case "sending":
 				target.sending = true
+			case "awaitingStart":
+				target.awaitingStart = true
 			}
-			runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}))
-			if len(m.tabs) != 2 || len(target.dialogs) != 1 || target.dialogs[0].kind != "close" {
-				t.Fatal("in-flight session not protected")
-			}
-			// Default choice is Cancel.
-			runCloseCommand(m.confirmDialog(target, target.dialogs[0]))
-			if len(m.tabs) != 2 || len(target.dialogs) != 0 {
-				t.Fatal("cancel removed session")
-			}
-			runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}))
-			target.dialogs[0].selected = 1
-			if runCloseCommand(m.confirmDialog(target, target.dialogs[0])) || len(m.tabs) != 1 || m.byID(target.id) != nil {
-				t.Fatal("confirmed close did not preserve other session")
+			if runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) || len(m.tabs) != 1 || m.byID(target.id) != nil || len(target.dialogs) != 0 {
+				t.Fatal("Ctrl+D did not close only the running session immediately")
 			}
 		})
 	}
 }
+
+func TestNormalCloseWithDraft(t *testing.T) {
+	for _, key := range []string{"Q", "B"} {
+		t.Run(key, func(t *testing.T) {
+			m := testModel(t, "")
+			other := m.current()
+			other.setValue("keep this draft")
+			target := m.addTab("")
+			target.setValue("discard this draft")
+			target.imagePending = 1
+			press(m, tea.KeyEscape, 0, "")
+			viType(m, key)
+			if len(m.tabs) != 2 || len(target.dialogs) != 1 || !target.dialogs[0].closeViaVi {
+				t.Fatal("did not protect unsent draft")
+			}
+			press(m, tea.KeyEnter, 0, "")
+			assertValue(t, target, "discard this draft")
+			viType(m, key)
+			press(m, tea.KeyDown, 0, "")
+			press(m, tea.KeyEnter, 0, "")
+			if len(m.tabs) != 1 || m.current() != other || len(target.dialogs) != 0 {
+				t.Fatalf("%s did not close the confirmed draft", key)
+			}
+			assertValue(t, other, "keep this draft")
+		})
+	}
+}
+
 func TestExitLastSessionAndSlashClose(t *testing.T) {
 	m := testModel(t, "")
 	if !runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) {
@@ -100,19 +119,15 @@ func TestExitLastSessionAndSlashClose(t *testing.T) {
 	m = testModel(t, "")
 	target := m.current()
 	target.state.Busy = true
-	if runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) || len(target.dialogs) != 1 {
-		t.Fatal("last busy session quit without consent")
-	}
-	target.dialogs[0].selected = 1
-	if !runCloseCommand(m.confirmDialog(target, target.dialogs[0])) {
-		t.Fatal("confirmed last session did not quit")
+	if !runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) || len(target.dialogs) != 0 {
+		t.Fatal("last busy session did not quit directly")
 	}
 	m = testModel(t, "")
 	m.addTab("")
 	target = m.current()
 	cmd, handled := m.slash(target, "/close")
-	if !handled || runCloseCommand(cmd) || len(target.dialogs) != 1 || len(m.tabs) != 2 {
-		t.Fatal("/close must still confirm even when idle")
+	if !handled || runCloseCommand(cmd) || len(target.dialogs) != 0 || len(m.tabs) != 1 || m.byID(target.id) != nil {
+		t.Fatal("/close did not immediately remove the selected tab")
 	}
 }
 func TestExitRespectsDraftRemappingAndModalScope(t *testing.T) {
@@ -157,6 +172,7 @@ func TestCloseSessionLeavesOtherRPCClientUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.client = client
+	first.cycle.phase = cycleActive
 	second := m.addTab("")
 	second.client, _ = fakeClient(t)
 	m.activate(0)
@@ -181,6 +197,7 @@ func TestCloseSessionLeavesOtherRPCClientUsable(t *testing.T) {
 func TestClosedStartingSessionLateClientIsCleanedUp(t *testing.T) {
 	m := testModel(t, "")
 	removed := m.current()
+	removed.cycle.phase = cycleStarting
 	m.addTab("")
 	m.activate(0)
 	runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}))

@@ -73,7 +73,10 @@ func TestPaneYankAndPaste(t *testing.T) {
 	press(m, 'k', tea.ModCtrl, "")
 	yank := func(want string) {
 		t.Helper()
-		got := clipboardText(t, m.key(tea.KeyPressMsg{Code: 'y', Text: "y"}))
+		if !tab.selection.moved {
+			viType(m, "Y")
+		}
+		got := clipboardText(t, m.key(tea.KeyPressMsg{Code: 'y', Mod: tea.ModShift, Text: "Y"}))
 		if got != want || tab.selection.moved || tab.pane != chatPane {
 			t.Fatalf("yank %q, want %q, pane %d", got, want, tab.pane)
 		}
@@ -189,7 +192,8 @@ func TestPaneKeysRespectExplicitBindingsAndReadOnly(t *testing.T) {
 	tab := setDocument(m, "只读内容")
 	tab.cycle.presence.Uncertain = true
 	press(m, 'k', tea.ModCtrl, "")
-	if text := clipboardText(t, m.key(tea.KeyPressMsg{Code: 'y', Text: "y"})); text != "只读内容" {
+	viType(m, "Y")
+	if text := clipboardText(t, m.key(tea.KeyPressMsg{Code: 'y', Mod: tea.ModShift, Text: "Y"})); text != "只读内容" {
 		t.Fatal(text)
 	}
 	press(m, 'j', tea.ModCtrl, "")

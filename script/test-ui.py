@@ -152,12 +152,16 @@ class Harness:
             return struct.pack('!I',len(data))+kind+data+struct.pack('!I',zlib.crc32(kind+data))
         png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('!IIBBBBB',1,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b'\x00\xff\x00\x00'))+chunk(b'IEND',b'')
         (root/'fixture.png').write_bytes(png)
+        # Exercise a native clipboard on the dashboard and OSC 52 fallback elsewhere.
+        (helpers/'wl-copy').write_text(
+            '#!/usr/bin/env python3\nimport os,pathlib,sys\n(pathlib.Path(os.environ["GOUI_TEST_DIR"])/"clipboard").write_bytes(sys.stdin.buffer.read())\n'
+            if dashboard else '#!/bin/sh\nexit 1\n')
         (helpers/'wl-paste').write_text('#!/usr/bin/env python3\nimport os,pathlib,sys\nsys.stdout.buffer.write((pathlib.Path(os.environ["GOUI_TEST_DIR"])/"fixture.png").read_bytes())\n')
         (helpers/'xdg-open').write_text('#!/usr/bin/env python3\nimport os,pathlib,sys,json,base64\np=pathlib.Path(sys.argv[1])\nwith (pathlib.Path(os.environ["GOUI_TEST_DIR"])/"opened-images.jsonl").open("a") as f: f.write(json.dumps({"path":str(p),"data":base64.b64encode(p.read_bytes()).decode()})+"\\n")\n')
         (helpers/'fcitx5-remote').write_text('#!/bin/sh\necho "$1" >> "$GOUI_TEST_DIR/im-switch"\n')
         self.env['PIK_IM_SWITCH'] = '1'
         for helper in helpers.iterdir(): helper.chmod(0o755)
-        self.env.update(PATH=str(helpers)+os.pathsep+self.env.get('PATH',''),WAYLAND_DISPLAY='fixture')
+        self.env.update(PATH=str(helpers)+os.pathsep+self.env.get('PATH',''),WAYLAND_DISPLAY='fixture',DISPLAY='',SSH_CONNECTION='',SSH_TTY='')
         args = [str(binary), '--cwd', str(root / 'cwd')]
         if dashboard:
             (root/'agent/goui.json').write_text(json.dumps({
@@ -273,21 +277,25 @@ def dashboard_and_vi(h):
     h.wait(lambda: (h.root/'im-switch').read_text().splitlines() == ['-c','-o','-c'], 'Fcitx5 should track Vi transitions')
     h.send('0vl')
     h.visible('-- VISUAL --')
-    h.send('y')
+    clipboard = h.root / 'clipboard'
     h.send('Y')
-    copied = [base64.b64decode(v).decode() for v in re.findall(rb'\x1b\]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)', bytes(h.raw))]
-    assert copied[-2:] == ['测试','测试 好的 again\n'], copied
-    h.send('Lp')
+    h.wait(lambda: clipboard.exists() and clipboard.read_text() == '测试', 'visual copy to system clipboard')
+    h.send('"ayiwYY')
+    h.wait(lambda: clipboard.read_text() == '测试 好的 again\n', 'YY to system clipboard')
+    h.send('L"ap')
     h.visible('测试 好的 again测试')
     h.send('ca')
-    assert any(base64.b64decode(v).decode()=='测试 好的 again测试'
-               for v in re.findall(rb'\x1b\]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)', bytes(h.raw)))
+    h.visible('-- NORMAL --  ca')
+    h.send(b'\x1b')
+    assert clipboard.read_text() == '测试 好的 again\n', 'ca must wait for an object'
+    h.send('0vlY')
+    h.wait(lambda: clipboard.read_text() == '测试', 'visual Y to system clipboard')
     h.resize(55,22)
     h.visible('测试 好的 again测试')
     h.send('JJ')
     h.visible('Token 用量')
     assert not h.pids(), 'dashboard and edits must not start Pi'
-    print('PASS dashboard / Vi PTY: Gruvbox, left sidebar, Fcitx5, Chinese, resize, scroll, edit, visual, undo/redo, OSC 52, no backend')
+    print('PASS dashboard / Vi PTY: Gruvbox, left sidebar, Fcitx5, Chinese, resize, scroll, edit, visual, undo/redo, native clipboard, no backend')
 
 
 def file_sidebar(h):
@@ -326,11 +334,13 @@ def file_sidebar(h):
     h.visible('-- INSERT --')
     h.resize(80, 24)
     h.visible('测试 file.go')
+    h.send(b'\x1b')
     h.send(b'\x05')
     h.wait(lambda: '测试 file.go' not in '\n'.join(h.screen.text.splitlines()[:10]), 'compact tree did not close')
     h.visible('DRAFT-X @"src/测试 file.go"')
     h.resize(132, 36)
     h.visible('会话统计')
+    h.send('A')
     h.send(b'\x15')
     h.slash('/files')
     h.visible('-- FILES --')
@@ -388,10 +398,15 @@ def command_catalog_and_idle_backend(h):
     rows = ['▄' * 39] + ['█    ▄▀  ' + '█' * 30] * 19
     h.control(pid, dict(type='extension_ui_request', method='notify',
                         message='请扫码：\n\n' + '\n'.join(rows) + '\n\nhttps://example.invalid/test'))
-    h.visible('esc 取消')
+    h.visible('esc esc 取消')
     x,y=h.cell(rows[0])
     assert [''.join(row[x:x+39]) for row in h.screen.cells[y:y+len(rows)]] == rows
-    h.send('DRAFT_AFTER_SCAN')
+    h.send('iDRAFT_AFTER_SCAN')
+    h.send(b'\x1b')
+    assert not h.commands('abort',pid), 'leaving Insert aborted the command'
+    h.send(b'\x1b')
+    h.visible('再按 esc 取消')
+    assert not h.commands('abort',pid), 'a single Escape aborted the interactive command'
     h.send(b'\x1b')
     h.wait(lambda: len(h.pids()) == 2 and not alive(pid), 'non-cooperative scan survived Esc')
     second = h.pids()[1]
@@ -434,7 +449,7 @@ def acceptance(h):
     h.visible('-- NORMAL --')
     h.send(b'\x0b')  # Ctrl+k: enter the transcript at the last visible reply
     h.visible('-- CHAT --')
-    h.send('vllly')
+    h.send('vlllY')
     h.wait(lambda: any(base64.b64decode(v) == b'POST' for v in re.findall(
         rb'\x1b\]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)', bytes(h.raw))), 'keyboard yank')
     h.send(b'\x0a')
@@ -462,9 +477,9 @@ def acceptance(h):
     h.send(b'\x14'); h.visible('THINKING_VISIBLE_MARKER')
     assert not h.commands('cycle_thinking_level'), 'Ctrl+T must toggle, not cycle'
     h.send(b'\x1b[Z'); h.wait(lambda: len(h.commands('cycle_thinking_level'))==1, 'Shift+Tab must cycle thinking')
-    h.send(b'\x0c'); h.visible('选择模型'); h.send(b'\x1b')
+    h.send(b'\x1b'); h.send(' m'); h.visible('选择模型'); h.send(b'\x1b')
     h.wait(lambda: '选择模型' not in h.screen.text, 'model popup cancellation')
-    h.send('line-one'); h.send(b'\x1b[13;2u'); h.visible('line-one'); h.send('line-two'); h.visible('line-two')
+    h.send('iline-one'); h.send(b'\x1b[13;2u'); h.visible('line-one'); h.send('line-two'); h.visible('line-two')
     first_x,first_y=h.cell('line-one'); second_x,second_y=h.cell('line-two')
     assert second_y==first_y+1, 'Shift+Enter must add exactly one visible input row'
     assert h.screen.cells[first_y][99]=='│' and h.screen.cells[second_y][99]=='│', 'Input must align with main-area right edge'
@@ -517,6 +532,7 @@ def acceptance(h):
         result = [r for r in h.commands('extension_ui_response',first) if r['command'].get('id')==request_id][-1]
         assert result['command'].get('value')==value, result
     assert not h.commands('extension_ui_response',second), 'Responses sent to wrong session'
+    h.send('i')
     for width in (80,60,132):
         h.resize(width,36); h.pump(.4); h.visible('输入消息')
         assert ' π ' not in h.screen.text, 'Removed top-left session header reappeared'

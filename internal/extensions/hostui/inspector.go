@@ -137,7 +137,7 @@ func (p *Inspector) Rows(item session.Item, theme config.Theme, width int, optio
 		return render.ToolResultRows(item, theme, width, p.Tools)
 	}
 	if p.Fallback == "" {
-		return render.PlainRows(rows(item, theme, width))
+		return render.ToolRows(rows(item, theme, width))
 	}
 	return render.PlainRows(detail.WorkerTaskSummaryRows(item, p.Fallback, theme, width, render.StyledLines, render.Clean, rows))
 }

@@ -19,6 +19,8 @@ import (
 
 func testModel(t *testing.T, keys string) *Model {
 	t.Helper()
+	// Exercise the terminal clipboard fallback without touching the developer's desktop.
+	t.Setenv("SSH_CONNECTION", "test")
 	root := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", root)
 	if keys != "" {

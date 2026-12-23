@@ -29,6 +29,12 @@ func (m *Model) syncInputMethod() tea.Cmd {
 	if t.pane != draftPane {
 		normal = len(t.dialogs) == 0 || t.dialogs[0].preview != nil
 	}
+	if m.inspectorFullscreen() && len(t.dialogs) == 0 {
+		normal = true
+	}
+	if m.searching != "" {
+		normal = false
+	}
 	if im.normal == normal {
 		return nil
 	}

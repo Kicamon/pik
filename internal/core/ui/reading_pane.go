@@ -5,15 +5,18 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"pi-goui/internal/core/input"
 	"pi-goui/internal/core/render"
 )
 
-// Both read-only panes use terminal cells and immutable rows, exactly like
+// Read-only panes use terminal cells and immutable rows, exactly like
 // mouse selection. Never convert an entire (possibly very long) chat to an
 // editable buffer just to move a cursor or copy a few characters.
 type readingCursor struct {
 	textPoint
-	placed, pendingG bool
+	placed bool
+	vi     input.ViState
+	saved  transcriptSelection
 }
 
 type readingPane struct {
@@ -25,7 +28,7 @@ type readingPane struct {
 }
 
 func (m *Model) readingPane(t *tab) readingPane {
-	if t.pane == detailPane {
+	if t.pane == detailPane || m.inspectorFullscreen() {
 		i := &m.inspector
 		return readingPane{i.rows, &i.cursor, &i.selection, &i.offset, max(1, m.inspectorBodyHeight())}
 	}
@@ -97,107 +100,220 @@ func (p readingPane) move(row, cell int) {
 	}
 }
 
-func (m *Model) readingKey(t *tab, key string) tea.Cmd {
-	p := m.readingPane(t)
+func (s transcriptSelection) mode() input.ViMode {
+	switch {
+	case !s.moved:
+		return input.Normal
+	case s.block:
+		return input.VisualBlock
+	case s.linewise:
+		return input.VisualLine
+	default:
+		return input.Visual
+	}
+}
+
+func (p readingPane) clearSelection() {
+	if p.selection.moved {
+		p.cursor.saved = *p.selection
+		p.cursor.saved.document = render.DocumentRows{} // don't pin an old snapshot
+	}
+	*p.selection = transcriptSelection{}
+}
+
+func (p readingPane) vertical(key string, count int, numbered bool) bool {
+	at := p.cursor.textPoint
+	left, _ := p.extent(at.line)
+	last := p.rows.LineCount() - 1
+	col := at.cell - left
+	dist := count
+	switch key {
+	case "gg", "G":
+		row := min(last, count-1)
+		if key == "G" && !numbered {
+			row = last
+		}
+		step := 1
+		if row == last {
+			step = -1
+		}
+		if target, ok := p.seek(row, step, 0, last); ok {
+			p.move(target, 0)
+		}
+		return true
+	case "k", "gk":
+		dist = -dist
+	case "j", "gj":
+	case "J", "ctrl+d":
+		dist *= max(1, p.height/2)
+	case "K", "ctrl+u":
+		dist *= -max(1, p.height/2)
+	case "pageup", "ctrl+b":
+		dist *= -p.height
+	case "pagedown", "ctrl+f":
+		dist *= p.height
+	default:
+		return false
+	}
+	step := 1
+	if dist < 0 {
+		step = -1
+	}
+	row := at.line + dist
+	if row < 0 || row > last {
+		step = -step
+		row = min(last, max(0, row))
+	}
+	if target, ok := p.seek(row, step, 0, last); ok {
+		start, _ := p.extent(target)
+		p.move(target, start+col)
+	}
+	return true
+}
+
+func (m *Model) readingKey(t *tab, p readingPane, chord, text string) tea.Cmd {
 	p.align()
-	s := p.selection
+	v, s := &p.cursor.vi, p.selection
 	if s.document != p.rows || s.dragging {
 		*s = transcriptSelection{}
 	}
-	if s.moved && (m.cfg.Keys.Match("tui.input.copy", key) || m.cfg.Keys.Match("app.message.copy", key)) {
-		key = "y"
+	if s.moved && (m.cfg.Keys.Match("tui.input.copy", chord) || m.cfg.Keys.Match("app.message.copy", chord)) {
+		chord, text = "shift+y", "Y"
 	}
-	at := p.cursor.textPoint
-	lo, hi := p.extent(at.line)
-	last := p.rows.LineCount() - 1
-	if key == "g" && !p.cursor.pendingG {
-		p.cursor.pendingG = true
-		return nil
-	}
-	p.cursor.pendingG = false
-	switch key {
-	case "escape", "ctrl+c", "q":
+	if chord == "escape" || chord == "ctrl+c" || chord == "q" && v.Pending() == "" {
+		if v.Pending() != "" {
+			v.CancelPending()
+			return nil
+		}
 		if s.moved {
-			*s = transcriptSelection{}
-		} else if t.pane == detailPane && key == "escape" {
+			p.clearSelection()
+			return nil
+		}
+		if m.inspectorFullscreen() || t.pane == detailPane && chord == "escape" {
 			m.backInspector()
-		} else {
-			m.setPane(t, draftPane)
+			return nil
 		}
+		return m.leaveReading(t)
+	}
+	key := text
+	if key == "" {
+		key = map[string]string{"left": "h", "backspace": "h", "right": "l", "home": "0", "end": "$", "down": "j", "up": "k", "ctrl+home": "gg", "ctrl+end": "G"}[chord]
+		if key == "" {
+			key = chord
+		}
+	}
+	if v.Pending() == "" && (key == "/" || key == "?") {
+		m.searching, m.search = key, ""
+		m.pauseReading(t)
 		return nil
-	case "v", "shift+v":
-		lines := key == "shift+v"
-		if s.moved && s.linewise == lines {
-			*s = transcriptSelection{}
+	}
+	c, ready := v.ReadKey(key, s.mode())
+	if !ready {
+		return nil
+	}
+	key = c.Key()
+	at := p.cursor.textPoint
+	latest := key == "G" && !c.Numbered() && !s.moved && !c.Yank()
+	switch key {
+	case "v", "V", "ctrl+v":
+		if c.Yank() {
+			return nil
+		}
+		lines, block := key == "V", key == "ctrl+v"
+		if s.moved && s.linewise == lines && s.block == block {
+			p.clearSelection()
 		} else {
-			*s = transcriptSelection{document: p.rows, anchor: at, end: at, moved: true, linewise: lines}
-		}
-	case "y", "shift+y":
-		if !s.moved {
-			*s = transcriptSelection{document: p.rows, anchor: at, end: at, moved: true, linewise: true}
-		}
-		text := s.text()
-		*s = transcriptSelection{}
-		if text != "" {
-			return copySelection(t, text)
-		}
-	case "h", "left", "backspace":
-		p.move(at.line, max(lo, at.cell-1))
-	case "l", "right":
-		_, end := cellSpan(p.rows.Line(at.line), at.cell)
-		p.move(at.line, end)
-	case "0", "home", "shift+h":
-		p.move(at.line, lo)
-	case "$", "shift+4", "end", "shift+l":
-		p.move(at.line, hi-1)
-	case "g", "shift+g", "ctrl+home", "ctrl+end", "j", "down", "k", "up", "shift+j", "shift+k", "pageup", "pagedown":
-		step, dist := 1, 1
-		switch key {
-		case "g", "ctrl+home":
-			step, dist = -1, last+1
-		case "shift+g", "ctrl+end":
-			dist = last + 1
-		case "k", "up":
-			step = -1
-		case "shift+j":
-			dist = max(1, p.height/2)
-		case "shift+k":
-			step, dist = -1, max(1, p.height/2)
-		case "pageup":
-			step, dist = -1, p.height
-		case "pagedown":
-			dist = p.height
-		}
-		target := at.line + step*dist
-		if target < 0 || target > last {
-			target = min(last, max(0, target))
-			step = -step
-		}
-		if row, ok := p.seek(target, step, 0, last); ok {
-			start, _ := p.extent(row)
-			col := at.cell - lo
-			if dist > last {
-				col = 0
+			if !s.moved {
+				*s = transcriptSelection{document: p.rows, anchor: at, end: at, moved: true}
 			}
-			p.move(row, start+col)
+			s.linewise, s.block = lines, block
+		}
+	case "gv":
+		old := p.cursor.saved
+		if c.Yank() || !old.moved || max(old.anchor.line, old.end.line) >= p.rows.LineCount() {
+			return nil
+		}
+		old.document = p.rows
+		old.anchor = p.snap(old.anchor)
+		*s = old
+		p.move(old.end.line, old.end.cell)
+	case "o":
+		if s.moved {
+			target := s.anchor
+			s.anchor = s.end
+			p.move(target.line, target.cell)
+		}
+	case "y", "Y":
+		if !s.moved {
+			// yy counts source lines; j/k still navigate display rows.
+			_, end := p.rows.LogicalBounds(at.line)
+			for n := 1; n < c.Count(); n++ {
+				next, ok := p.seek(end+1, 1, 0, p.rows.LineCount()-1)
+				if !ok {
+					break
+				}
+				_, end = p.rows.LogicalBounds(next)
+			}
+			*s = transcriptSelection{document: p.rows, anchor: at, end: textPoint{line: end}, moved: true, linewise: true}
+		}
+	case "n", "N", "*", "#":
+		if !p.search(key, c.Count()) {
+			t.notify("没有匹配项")
+			return nil
+		}
+		if c.Yank() {
+			*s = transcriptSelection{document: p.rows, anchor: at, end: p.cursor.textPoint, moved: true}
 		}
 	default:
+		if p.vertical(key, c.Count(), c.Numbered()) {
+			if c.Yank() {
+				*s = transcriptSelection{document: p.rows, anchor: at, end: p.cursor.textPoint, moved: true, linewise: true}
+			}
+		} else if !p.motion(c) {
+			return nil
+		}
+	}
+	if c.Yank() && s.moved {
+		value, block := s.text(), s.block
+		p.clearSelection()
+		p.move(at.line, at.cell)
+		if value != "" {
+			t.notify("已复制")
+			return t.editor.YankRead(c, value, block)
+		}
 		return nil
 	}
-	// Reading older lines or starting a selection should not race a stream.
-	// Explicitly jumping to the latest reply resumes following it.
-	latest := key == "shift+g" || key == "ctrl+end"
-	pause := s.moved || p.cursor.line < at.line || *p.offset+p.height < p.rows.LineCount()
-	if t.pane == chatPane {
-		if latest {
+	if len(t.dialogs) > 0 && t.dialogs[0].preview != nil {
+		return nil
+	}
+	if latest {
+		if t.pane == chatPane {
 			t.follow = true
 			m.clampScroll(t)
-		} else if pause {
-			t.follow = false
+		} else if m.inspector.view().Conversation {
+			m.inspector.followPaused = false
 		}
+	} else {
+		switch key {
+		case "gg", "k", "gk", "K", "ctrl+u", "ctrl+b", "pageup", "*", "#", "n", "N":
+			m.pauseReading(t)
+		default:
+			if s.moved || p.cursor.line < at.line || *p.offset+p.height < p.rows.LineCount() {
+				m.pauseReading(t)
+			}
+		}
+	}
+	if t.pane == chatPane {
 		t.noteScroll()
-	} else if m.inspector.view().Conversation && (latest || pause) {
-		m.inspector.followPaused = !latest
 	}
 	return nil
+}
+
+func (m *Model) pauseReading(t *tab) {
+	if t.pane == chatPane {
+		t.follow = false
+	}
+	if (t.pane == detailPane || m.inspectorFullscreen()) && m.inspector.view().Conversation {
+		m.inspector.followPaused = true
+	}
 }

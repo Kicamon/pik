@@ -269,23 +269,13 @@ func TestInitializingOwnerDoesNotStartAnotherBackend(t *testing.T) {
 	}
 }
 
-func TestReadOnlyDraftCanCloseWithConfirmation(t *testing.T) {
+func TestReadOnlyDraftCanCloseDirectly(t *testing.T) {
 	m := testModel(t, "")
-	owner := m.current()
-	owner.cycle.presence = rpc.SessionStatus{Busy: true, OwnerPID: 42}
-	owner.setValue("do not discard silently")
-	m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
-	if len(owner.dialogs) != 1 || owner.dialogs[0].kind != "close" || owner.editor.Value() != "do not discard silently" {
-		t.Fatal("readonly draft trapped exit or was silently discarded")
-	}
-	m.dialogKey(owner, tea.KeyPressMsg{Code: tea.KeyEscape}, "esc")
-	if len(owner.dialogs) != 0 || owner.editor.Value() != "do not discard silently" {
-		t.Fatal("cancel lost readonly draft")
-	}
-	m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
-	owner.dialogs[0].selected = 1
-	if cmd := m.confirmDialog(owner, owner.dialogs[0]); cmd == nil {
-		t.Fatal("confirmed readonly close could not exit")
+	viewer := m.current()
+	viewer.cycle.presence = rpc.SessionStatus{Busy: true, OwnerPID: 42}
+	viewer.setValue("read-only draft")
+	if !runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) || len(viewer.dialogs) != 0 {
+		t.Fatal("Ctrl+D did not close the read-only viewer immediately")
 	}
 }
 

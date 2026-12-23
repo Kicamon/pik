@@ -20,7 +20,7 @@ func TestSidebarCloseIdleAndRunning(t *testing.T) {
 				target, index = second, 1
 			}
 			target.state.Busy = running
-			target.setValue("preserve draft")
+			target.setValue("unsent draft")
 			x := m.width - 3
 			y := m.sidebarLayout().SessionsStart + index*render.SidebarSessionRows
 			m.sidebarHistory.pointerKnown = true
@@ -29,22 +29,8 @@ func TestSidebarCloseIdleAndRunning(t *testing.T) {
 				t.Fatal("card not hovered")
 			}
 			m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
-			if running {
-				if len(m.tabs) != 2 || m.current() != target || len(target.dialogs) != 1 || target.dialogs[0].kind != "close" {
-					t.Fatal("running close did not activate and confirm")
-				}
-				m.dialogKey(target, tea.KeyPressMsg{Code: tea.KeyEscape}, "esc")
-				if len(m.tabs) != 2 || target.editor.Value() != "preserve draft" || !target.state.Busy {
-					t.Fatal("cancel changed running tab")
-				}
-				m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
-				target.dialogs[0].selected = 1
-				m.confirmDialog(target, target.dialogs[0])
-				if len(m.tabs) != 1 || m.byID(target.id) != nil {
-					t.Fatal("confirmation did not close running tab")
-				}
-			} else if len(m.tabs) != 1 || m.byID(target.id) != nil {
-				t.Fatal("idle close did not remove tab")
+			if len(m.tabs) != 1 || m.byID(target.id) != nil || len(target.dialogs) != 0 {
+				t.Fatalf("sidebar close should be immediate: running=%t background=%t", running, background)
 			}
 		}
 	}
@@ -53,19 +39,18 @@ func TestSidebarCloseIdleAndRunning(t *testing.T) {
 func TestSidebarCloseBackgroundPendingDialog(t *testing.T) {
 	m := testModel(t, "")
 	m.width, m.height = 120, 36
+	active := m.current()
+	active.setValue("keep draft")
 	target := m.addTab("")
 	target.state.Busy = true
 	pending := m.newDialog("input", "Task question", "")
 	target.dialogs = append(target.dialogs, pending)
 	m.activate(0)
 	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.width - 3, Y: m.sidebarLayout().SessionsStart + render.SidebarSessionRows})
-	if m.current() != target || len(target.dialogs) != 2 || target.dialogs[0].kind != "close" {
-		t.Fatal("close confirmation hidden behind existing dialog")
+	if m.current() != active || len(m.tabs) != 1 || len(active.dialogs) != 0 {
+		t.Fatal("closing a background task exposed its dialog or changed the active tab")
 	}
-	m.dialogKey(target, tea.KeyPressMsg{Code: tea.KeyEscape}, "esc")
-	if len(target.dialogs) != 1 || target.dialogs[0] != pending {
-		t.Fatal("cancel lost pending question")
-	}
+	assertValue(t, active, "keep draft")
 }
 
 func TestSidebarCloseGeometryAndSelection(t *testing.T) {

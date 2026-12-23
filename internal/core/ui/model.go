@@ -29,6 +29,7 @@ type Options struct {
 type tab struct {
 	pane, mainPane                                                                 pane
 	chatCursor                                                                     readingCursor
+	sideVi                                                                         input.ViState
 	sideRow                                                                        int
 	tree                                                                           fileTree
 	extensions                                                                     extensionSession
@@ -37,6 +38,7 @@ type tab struct {
 	newSession                                                                     bool
 	mutation                                                                       *sessionAction
 	awaitingStart, interruptRequested                                              bool
+	interruptUntil                                                                 time.Time
 	id                                                                             int
 	client                                                                         *rpc.Client
 	lastEventErr                                                                   error // Scoped to client; reset when a connection opens.
@@ -95,6 +97,7 @@ type command struct {
 }
 type dialog struct {
 	preview                          *treePreview
+	closeViaVi                       bool
 	themeBefore                      *config.Theme
 	cwd                              *cwdCompletion
 	extension                        dialogExtension
@@ -143,6 +146,7 @@ type Model struct {
 	completionHidden               bool
 	search, searching              string
 	clipboardTarget                *tab
+	viPut                          *viPutRequest
 	imagePreviews                  imagePreviewer
 	lastEscape, lastClear          time.Time
 	frame                          int
@@ -261,7 +265,7 @@ func (m *Model) addTab(file string) *tab {
 	t.state.File = file
 	t.status = "Idle"
 	if file != "" {
-		t.status = "Idle"
+		t.editor.Vi.Mode = input.Normal
 	}
 	t.showThinking = true
 	if hide, ok := m.cfg.Settings["hideThinkingBlock"].(bool); ok {
@@ -273,11 +277,16 @@ func (m *Model) addTab(file string) *tab {
 }
 func (m *Model) activate(i int) tea.Cmd {
 	m.branchEpoch++
+	m.cancelViPut()
 	if i < 0 || i >= len(m.tabs) {
 		return nil
 	}
 	if t := m.current(); t != nil {
 		t.editor.Area.Blur()
+		m.paneVi(t).CancelPending()
+		if len(t.dialogs) > 0 && t.dialogs[0].preview != nil {
+			t.dialogs[0].preview.cursor.vi.CancelPending()
+		}
 		// An unfinished drag must never consume another session's release.
 		if t.selection.dragging {
 			t.selection = transcriptSelection{}
@@ -291,6 +300,7 @@ func (m *Model) activate(i int) tea.Cmd {
 	m.active = i
 	m.restoreSidebarHistory()
 	t := m.current()
+	m.lastEscape, t.interruptUntil = time.Time{}, time.Time{}
 	t.unread = 0
 	t.invalidateDocument()
 	m.completionHidden = false
@@ -427,6 +437,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	var cmds []tea.Cmd
 	originX := m.mainScreenX()
+	switch msg.(type) {
+	case tea.BlurMsg, tea.MouseClickMsg, tea.MouseWheelMsg, tea.PasteMsg, tea.ClipboardMsg:
+		if _, clipboard := msg.(tea.ClipboardMsg); !clipboard {
+			m.cancelViPut()
+		}
+		if t := m.current(); t != nil {
+			t.interruptUntil = time.Time{}
+		}
+		m.lastEscape = time.Time{}
+	}
 	renderNow := true
 	switch v := msg.(type) {
 	case inputMethodDone:
@@ -591,7 +611,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if v.err != nil {
 				t.status = v.err.Error()
-				if m.clipboardTarget == nil {
+				if m.clipboardTarget == nil && (m.viPut == nil || m.viPut.deadline.IsZero()) {
 					m.clipboardTarget = t
 					cmds = append(cmds, tea.ReadClipboard)
 				}
@@ -612,18 +632,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.key(v))
 	case tea.PasteMsg:
 		if t := m.current(); t != nil {
-			if t.pane != draftPane && len(t.dialogs) == 0 {
+			if m.searching != "" && (len(t.dialogs) == 0 || t.dialogs[0].preview != nil) {
+				m.search += render.Clean(v.Content)
+				if m.searching == "find" {
+					m.find(t, 1)
+				}
 				break
 			}
-			if m.searching != "" && len(t.dialogs) == 0 {
-				m.search += render.Clean(v.Content)
-				m.find(t, 1)
+			if (t.pane != draftPane || m.inspectorFullscreen()) && len(t.dialogs) == 0 {
 				break
 			}
 			cmds = append(cmds, m.editTarget(t, "", v))
 			m.resizeEditor(t)
 		}
+	case viPutResult:
+		cmds = append(cmds, m.finishViPut(v))
 	case tea.ClipboardMsg:
+		if req := m.viPut; req != nil && !req.deadline.IsZero() {
+			cmds = append(cmds, m.finishViPut(viPutResult{req, v.Content, true}))
+			break
+		}
 		// OSC 52 replies have no request ID: permit one outstanding request and
 		// retain its original tab, rather than pasting into whichever is now active.
 		if t := m.clipboardTarget; t != nil && m.byID(t.id) == t {
@@ -744,6 +772,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.sidebarHistory.pointerKnown {
 		m.sidebarHistory.pointerX += originX - m.mainScreenX()
 	}
+	if t := m.current(); t != nil && !t.interruptUntil.IsZero() && (!t.canInterrupt() || len(t.dialogs) > 0) {
+		t.interruptUntil = time.Time{}
+	}
 	m.syncPane()
 	cmds = append(cmds, m.syncFileTree(), m.ensureFileCompletion(), m.ensureCwdCompletion(), m.ensureResumePreload())
 	if t := m.current(); renderNow && t != nil && t.dirty {
@@ -766,6 +797,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 func (m *Model) onTick(now time.Time) []tea.Cmd {
+	if r := m.viPut; r != nil && !r.deadline.IsZero() && !now.Before(r.deadline) {
+		if r.tab != nil {
+			r.tab.notify("终端未返回剪贴板内容")
+		}
+		m.viPut = nil
+	}
 	var cmds []tea.Cmd
 	m.frame++
 	for _, t := range m.tabs {
@@ -867,7 +904,7 @@ func (m *Model) scroll(t *tab, delta int) {
 func (m *Model) editTarget(t *tab, action string, msg tea.Msg) tea.Cmd {
 	if len(t.dialogs) > 0 {
 		d := t.dialogs[0]
-		if d.kind == "help" || d.kind == "confirm" || d.kind == "close" || d.kind == "session-send-confirm" || !d.extension.FocusInput() {
+		if d.kind == "help" || d.kind == "confirm" || d.kind == "session-send-confirm" || !d.extension.FocusInput() {
 			return nil
 		}
 		before := d.editor.Value()

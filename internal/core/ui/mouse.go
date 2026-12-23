@@ -15,15 +15,19 @@ type textPoint struct{ line, cell int }
 // document is an immutable display snapshot, not the asynchronously updated
 // session history. A gesture freezes rendering only, never RPC consumption.
 type transcriptSelection struct {
-	anchor, end               textPoint
-	dragging, moved, linewise bool
-	document                  render.DocumentRows
+	anchor, end                      textPoint
+	dragging, moved, linewise, block bool
+	document                         render.DocumentRows
 }
 
 func (s transcriptSelection) ordered() (textPoint, textPoint) {
 	a, b := s.anchor, s.end
 	if a.line > b.line || (a.line == b.line && a.cell > b.cell) {
 		a, b = b, a
+	}
+	if s.linewise {
+		a.line, _ = s.document.LogicalBounds(a.line)
+		_, b.line = s.document.LogicalBounds(b.line)
 	}
 	return a, b
 }
@@ -42,19 +46,40 @@ func cellSpan(line string, cell int) (int, int) {
 	}
 	return at, at
 }
+func (s transcriptSelection) blockColumns() (int, int) {
+	edges := func(p textPoint) (int, int) {
+		span, _ := s.document.Span(p.line)
+		left, right := cellSpan(s.document.Line(p.line), p.cell)
+		return left - span.Start, right - span.Start
+	}
+	x1, x2 := edges(s.anchor)
+	y1, y2 := edges(s.end)
+	return min(x1, y1), max(x2, y2)
+}
+
 func (s transcriptSelection) bounds(line string, row int) (int, int, bool) {
 	if !s.moved {
 		return 0, 0, false
 	}
 	a, b := s.ordered()
+	return s.rowBounds(line, row, a, b)
+}
+
+func (s transcriptSelection) rowBounds(line string, row int, a, b textPoint) (int, int, bool) {
 	if row < a.line || row > b.line {
 		return 0, 0, false
 	}
 	lo, hi := 0, ansi.StringWidth(line)
-	if !s.linewise && row == a.line {
+	if s.block {
+		span, _ := s.document.Span(row)
+		left, right := s.blockColumns()
+		lo, _ = cellSpan(line, span.Start+left)
+		_, hi = cellSpan(line, span.Start+right-1)
+	}
+	if !s.block && !s.linewise && row == a.line {
 		lo, _ = cellSpan(line, a.cell)
 	}
-	if !s.linewise && row == b.line {
+	if !s.block && !s.linewise && row == b.line {
 		_, hi = cellSpan(line, b.cell)
 	}
 	if span, ok := s.document.Span(row); ok {
@@ -70,22 +95,33 @@ func (s transcriptSelection) text() string {
 		return ""
 	}
 	a, b := s.ordered()
-	var selected []string
+	var selected strings.Builder
+	first := true
 	for row := max(0, a.line); row <= b.line && row < s.document.LineCount(); row++ {
 		if span, ok := s.document.Span(row); ok && !span.Content {
 			continue
 		}
 		line := ansi.Strip(s.document.Line(row))
-		lo, hi, ok := s.bounds(line, row)
+		lo, hi, ok := s.rowBounds(line, row, a, b)
 		part := ""
 		if ok {
-			part = ansi.Cut(line, lo, hi)
+			part = s.document.ContentText(row, lo, hi)
 		}
-		// Screen padding is not meaningful clipboard content. Preserve leading
-		// spaces (e.g. code indentation) and empty intervening lines.
-		selected = append(selected, strings.TrimRight(part, " "))
+		span, scoped := s.document.Span(row)
+		if !first {
+			if span.Soft && !s.block {
+				selected.WriteString(strings.Repeat(" ", span.Spaces))
+			} else {
+				selected.WriteByte('\n')
+			}
+		}
+		first = false
+		if !scoped {
+			part = strings.TrimRight(part, " ")
+		}
+		selected.WriteString(part)
 	}
-	return render.Clean(strings.Join(selected, "\n"))
+	return render.Clean(selected.String())
 }
 func (m *Model) selectionLine(t *tab, line string, row int) string {
 	if t.selection.document != t.doc.DocumentRows {
@@ -100,9 +136,8 @@ func (m *Model) selectionLine(t *tab, line string, row int) string {
 }
 func copySelection(t *tab, text string) tea.Cmd {
 	t.selection.dragging = false
-	t.editor.YankText(text)
 	t.notify("已复制")
-	return tea.SetClipboard(text)
+	return t.editor.YankPane(text, true)
 }
 func (m *Model) transcriptPoint(t *tab, x, y int) textPoint {
 	row := t.offset + min(max(0, y-transcriptTop), max(0, m.transcriptHeight(t)-1))
@@ -213,6 +248,12 @@ func (m *Model) mouseRelease(v tea.Mouse) tea.Cmd {
 	if toggleDocumentBlock(t.doc, row, t.folds) {
 		t.invalidateDocument()
 		m.reflowDocument(t)
+	} else if !m.showStartupInfo(t) {
+		if span, ok := t.doc.Span(row); !ok || span.Content {
+			m.setPane(t, chatPane)
+			m.readingPane(t).move(row, point.cell)
+			t.follow = false
+		}
 	}
 	return nil
 }

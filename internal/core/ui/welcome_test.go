@@ -15,7 +15,7 @@ import (
 
 func TestDashboardEffectiveShortcutsAndFooter(t *testing.T) {
 	for _, tc := range []struct{ config, model, thinking string }{
-		{"", "^l", "shift+tab"},
+		{"", "space m", "shift+tab"},
 		{`{"app.model.select":"alt+m","app.thinking.cycle":"alt+t"}`, "alt+m", "alt+t"},
 	} {
 		m := testModel(t, tc.config)

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"pi-goui/internal/core/input"
@@ -26,15 +27,12 @@ func (m *Model) setPane(t *tab, dest pane) {
 	if t.pane == chatPane || t.pane == draftPane {
 		t.mainPane = t.pane
 	}
-	if t.pane == draftPane && t.editor.Vi.Mode == input.Normal && t.editor.Vi.Pending() != "" {
-		t.editor.ViKey("esc")
-	}
+	m.paneVi(t).CancelPending()
+	t.interruptUntil = time.Time{}
 	if t.pane == chatPane {
-		t.chatCursor.pendingG = false
 		t.selection = transcriptSelection{}
 	}
 	if t.pane == detailPane {
-		m.inspector.cursor.pendingG = false
 		m.inspector.selection = transcriptSelection{}
 	}
 	t.pane = dest
@@ -121,7 +119,35 @@ func (m *Model) movePane(t *tab, key string) bool {
 	return true
 }
 
-func (m *Model) paneKey(t *tab, chord string) tea.Cmd {
+func (m *Model) nextPane(t *tab) {
+	if m.inspectorFullscreen() {
+		return
+	}
+	order := []pane{draftPane}
+	if m.height >= 8 {
+		order = append(order, chatPane)
+	}
+	if m.detailWidth() > 0 && m.inspectorBodyHeight() > 0 {
+		order = append(order, detailPane)
+	}
+	if m.sidebarWidth() > 0 {
+		order = append(order, sidePane)
+	}
+	i := slices.Index(order, t.pane)
+	m.setPane(t, order[(i+1)%len(order)])
+}
+
+func (m *Model) leaveReading(t *tab) tea.Cmd {
+	m.setPane(t, draftPane)
+	if t.editor.Vi.Mode != input.Normal {
+		t.editor.Vi.CancelPending()
+		t.editor.ViKey("esc")
+		m.resizeEditor(t)
+	}
+	return m.focus(t)
+}
+
+func (m *Model) paneKey(t *tab, chord, text string) tea.Cmd {
 	match := func(action string) bool { return m.cfg.Keys.Match(action, chord) }
 	switch {
 	case match("app.session.new"):
@@ -130,14 +156,18 @@ func (m *Model) paneKey(t *tab, chord string) tea.Cmd {
 		return m.activate((m.active + len(m.tabs) - 1) % len(m.tabs))
 	case match("app.session.next"):
 		return m.activate((m.active + 1) % len(m.tabs))
-	case match("app.interrupt") && t.waitingForScan():
-		return m.interrupt(t)
-	case chord == "i" || match("tui.input.tab"):
+	case match("app.model.select"):
+		return m.requestCall(t, "get_available_models", nil)
+	case (chord == "i" && m.paneVi(t).Pending() == "" && (t.pane == sidePane || !m.readingPane(t).selection.moved)) || match("tui.input.tab"):
+		if m.inspectorFullscreen() {
+			m.closeInspector()
+		}
 		m.setPane(t, draftPane)
-		if chord == "i" && t.editor.Vi.Mode == input.Normal {
+		if chord == "i" && t.editor.Vi.Mode != input.Insert {
 			if blocked, cmd := m.gateSession(t); blocked {
 				return cmd
 			}
+			t.editor.ViKey("esc")
 			t.editor.ViKey("i")
 			m.completionHidden = false
 			m.resizeEditor(t)
@@ -146,15 +176,29 @@ func (m *Model) paneKey(t *tab, chord string) tea.Cmd {
 	}
 	if t.pane == sidePane {
 		if chord == "escape" || match("tui.select.cancel") {
-			m.setPane(t, draftPane)
-			return m.focus(t)
+			if t.sideVi.Pending() != "" {
+				t.sideVi.CancelPending()
+				return nil
+			}
+			return m.leaveReading(t)
+		}
+		if chord == "g" && t.sideVi.Pending() == "" {
+			t.sideVi.ReadKey("g", input.Normal)
+			return nil
+		}
+		if t.sideVi.Pending() == "g" {
+			t.sideVi.CancelPending()
+			if chord != "g" {
+				return nil
+			}
+			chord = "home"
 		}
 		if t.tree.visible {
 			return m.treeKey(t, chord)
 		}
 		return m.sessionPaneKey(t, chord)
 	}
-	return m.readingKey(t, chord)
+	return m.readingKey(t, m.readingPane(t), chord, text)
 }
 
 // Use the very same rows as the session sidebar mouse targets. A keyboard
@@ -178,6 +222,14 @@ func (m *Model) sessionPaneKey(t *tab, key string) tea.Cmd {
 	i, exact := slices.BinarySearch(rows, t.sideRow)
 	i = min(i, len(rows)-1)
 	switch key {
+	case "home":
+		i = 0
+	case "end", "shift+g":
+		i = len(rows) - 1
+	case "shift+j", "ctrl+d":
+		i += max(1, len(rows)/2)
+	case "shift+k", "ctrl+u":
+		i -= max(1, len(rows)/2)
 	case "j", "down":
 		i++
 	case "k", "up":

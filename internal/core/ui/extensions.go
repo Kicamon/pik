@@ -176,7 +176,7 @@ func (m *Model) extensionConversationRows(width int) render.DocumentRows {
 		p.cache.version = p.content.Version()
 		p.cache.width = width
 		p.cache.theme = m.cfg.Theme
-		p.selection = transcriptSelection{}
+		p.selection.rebase(p.rows, 0)
 	}
 	bottom := max(0, p.rows.LineCount()-m.inspectorBodyHeight())
 	if !p.followPaused && !p.selection.dragging {

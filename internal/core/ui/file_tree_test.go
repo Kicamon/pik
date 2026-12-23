@@ -42,6 +42,11 @@ func TestFileTreeKeyboardPreviewAndReference(t *testing.T) {
 	treeFixture(t, root, "src/示例 file.go", "package preview\n"+strings.Repeat("// more\n", 60))
 	treeFixture(t, root, "README.md", "readme")
 	tab.setValue("查看 @./")
+	press(m, tea.KeyEscape, 0, "")
+	if !tab.editor.CanComplete() || !m.completionHidden {
+		t.Fatal("Esc should dismiss file choices before leaving Insert")
+	}
+	press(m, tea.KeyEscape, 0, "")
 	revision := tab.draftRevision
 	runTreeScan(t, m, m.key(tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl}))
 	if tab.pane != sidePane || m.View().Cursor != nil || len(tab.tree.rows) != 2 || tab.tree.rows[0].Path != "src" || len(m.completion(tab)) != 0 {
@@ -58,7 +63,7 @@ func TestFileTreeKeyboardPreviewAndReference(t *testing.T) {
 		t.Fatal("failed to preview the selected file in place")
 	}
 	viType(m, "j")
-	if tab.dialogs[0].selected != 1 {
+	if tab.dialogs[0].preview.cursor.line != 1 {
 		t.Fatal("preview did not receive navigation")
 	}
 	viType(m, "a")
@@ -66,6 +71,7 @@ func TestFileTreeKeyboardPreviewAndReference(t *testing.T) {
 	if tab.pane == sidePane || len(tab.dialogs) != 0 || m.View().Cursor == nil || tab.sending || tab.cycle.phase != cycleIdle || tab.draftRevision != revision+1 {
 		t.Fatal("reference failed to return to the draft or started a backend")
 	}
+	press(m, tea.KeyEscape, 0, "")
 	press(m, 'e', tea.ModCtrl, "")
 	if tab.tree.visible || !strings.Contains(ansi.Strip(m.View().Content), "会话统计") {
 		t.Fatal("did not restore session sidebar")

@@ -61,7 +61,7 @@ func scanTree(ctx context.Context, cwd string, expanded map[string]bool) ([]rend
 			rows = append(rows, render.FileTreeRow{Path: rel, Dir: item.IsDir(), Expanded: open})
 			if open {
 				if err := walk(rel); err != nil {
-					notice = "部分目录无法读取 · r 刷新"
+					notice = "部分目录无法读取"
 				}
 			}
 		}
@@ -96,7 +96,7 @@ func scanTree(ctx context.Context, cwd string, expanded map[string]bool) ([]rend
 	// Porcelain paths are repository-relative even for a nested workspace.
 	changes, cut, err := gitQuery(ctx, cwd, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ".")
 	if cut || err != nil {
-		notice = "Git 状态不完整 · r 刷新"
+		notice = "Git 状态不完整"
 	}
 	marks := treeGitMarks(changes, strings.TrimSuffix(string(prefix), "\n"))
 	visible := rows[:0]

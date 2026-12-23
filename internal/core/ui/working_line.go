@@ -76,5 +76,8 @@ func (m *Model) workingLine(t *tab) string {
 	for _, key := range keys {
 		line += "  " + m.paint(render.Clean(t.statuses[key]), m.cfg.Theme.Muted)
 	}
+	if time.Now().Before(t.interruptUntil) {
+		line = m.paint("再按一次 Esc 中止任务", m.cfg.Theme.Accent) + "  " + line
+	}
 	return line
 }

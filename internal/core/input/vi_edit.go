@@ -15,10 +15,14 @@ func lineEnding(lines bool) string {
 	return ""
 }
 
-// YankText shares a read-only pane's selection with this draft's unnamed
-// and zero registers. It is literal text, not a linewise editor operation.
-func (m *Editor) YankText(text string) {
-	m.Vi.yank("", viRegister{text: text}, false)
+// YankPane stores literal text from any pane in this tab's registers. Only
+// explicit system yanks and mouse/clipboard shortcuts leave the application.
+func (m *Editor) YankPane(text string, system bool) tea.Cmd {
+	reg := ""
+	if system {
+		reg = "+"
+	}
+	return m.Vi.yank(reg, viRegister{text: text}, false)
 }
 
 func (v *ViState) yank(reg string, r viRegister, cut bool) tea.Cmd {
@@ -59,7 +63,10 @@ func (v *ViState) yank(reg string, r viRegister, cut bool) tea.Cmd {
 		v.registers[reg] = r
 	}
 	if reg == "+" || reg == "*" {
-		return tea.SetClipboard(r.text + lineEnding(r.lines))
+		if !cut {
+			v.registers["0"] = r
+		}
+		return CopyText(r.text + lineEnding(r.lines))
 	}
 	return nil
 }
@@ -70,6 +77,47 @@ func (v ViState) register(name string) (viRegister, bool) {
 	}
 	r, ok := v.registers[strings.ToLower(name)]
 	return r, ok
+}
+
+// ClipboardPut is an already parsed put, not a string to replay as keys.
+type ClipboardPut struct{ command viCommand }
+
+func (v *ViState) TakeClipboardPut(key string) (ClipboardPut, bool) {
+	if (key != "p" && key != "P") || len(v.pending) < 2 {
+		return ClipboardPut{}, false
+	}
+	// Parse a copy so e.g. "+fp still means find 'p'. Both 2"+p and
+	// "+2p should request the clipboard once and put its text twice.
+	probe := *v
+	c, ready := probe.parse(key)
+	if !ready || c.key != key || c.op != "" || (c.reg != "+" && c.reg != "*") {
+		return ClipboardPut{}, false
+	}
+	v.CancelPending()
+	return ClipboardPut{c}, true
+}
+
+func (v *ViState) CachedClipboard(p ClipboardPut) bool {
+	_, ok := v.register(p.command.reg)
+	return ok
+}
+
+func (m *Editor) ApplyClipboardPut(p ClipboardPut, text string, fresh bool) {
+	c := p.command
+	if fresh {
+		if text == "" {
+			return
+		}
+		if m.Vi.registers == nil {
+			m.Vi.registers = make(map[string]viRegister)
+		}
+		old := m.Vi.registers[c.reg]
+		if text != old.text+lineEnding(old.lines) {
+			m.Vi.registers[c.reg] = viRegister{text: strings.TrimSuffix(text, "\n"), lines: strings.HasSuffix(text, "\n")}
+		}
+	}
+	m.viExecute(c)
+	m.viNormalizeIfNormal()
 }
 
 func (m *Editor) viPut(b viBuffer, c viCommand) {
@@ -114,6 +162,15 @@ func (m *Editor) viPut(b viBuffer, c viCommand) {
 	m.viMove(after, max(p, after.p-1))
 }
 
+func viCase(text, op string) string {
+	return strings.Map(func(r rune) rune {
+		if op == "u" || op == "~" && unicode.IsUpper(r) {
+			return unicode.ToLower(r)
+		}
+		return unicode.ToUpper(r)
+	}, text)
+}
+
 func (m *Editor) viApply(b viBuffer, c viCommand, s viSpan) tea.Cmd {
 	if s.hi < s.lo || s.lo < 0 || s.hi > len(b.chars) {
 		return nil
@@ -154,12 +211,7 @@ func (m *Editor) viApply(b viBuffer, c viCommand, s viSpan) tea.Cmd {
 		m.viSplice(b, s.lo, s.hi, strings.Join(parts, "\n"), b.off[s.lo])
 		return nil
 	case "~", "U", "u":
-		text = strings.Map(func(r rune) rune {
-			if c.op == "u" || c.op == "~" && unicode.IsUpper(r) {
-				return unicode.ToLower(r)
-			}
-			return unicode.ToUpper(r)
-		}, text)
+		text = viCase(text, c.op)
 		cursor := b.off[s.lo]
 		if c.key == "~" {
 			cursor = b.off[s.hi]
@@ -183,9 +235,6 @@ func (m *Editor) viApply(b viBuffer, c viCommand, s viSpan) tea.Cmd {
 		cmd = v.yank(c.reg, viRegister{text: text, lines: s.lines}, c.op != "y")
 	}
 	if c.op == "y" {
-		if c.key == "selection" && c.reg == "" {
-			cmd = tea.SetClipboard(text + lineEnding(s.lines))
-		}
 		m.viMove(b, s.lo)
 		return cmd
 	}
@@ -211,6 +260,16 @@ func (m *Editor) viExecute(c viCommand) tea.Cmd {
 	before := m.snapshot()
 	b := viText(before)
 	p, n := b.p, c.count
+	if c.key == "gv" && c.op == "" {
+		s := v.saved
+		if s.mode != 0 {
+			v.rememberSelection(p)
+			v.Mode, v.anchor = s.mode, b.normal(s.anchor)
+			m.viMove(b, b.normal(s.end))
+		}
+		return nil
+	}
+	v.rememberSelection(p)
 	defer func() {
 		if v.Mode == Insert || v.Mode == Replace {
 			v.insertion = &viInsertion{before, m.snapshot(), c}
@@ -218,6 +277,9 @@ func (m *Editor) viExecute(c viCommand) tea.Cmd {
 			v.record(before, c)
 		}
 	}()
+	if c.blockRows > 0 {
+		return m.viBlock(b, c, b.blockSpans(b.start(p), b.line(p, c.blockRows-1), b.column(p), c.blockWidth))
+	}
 	if c.key == " cc" {
 		s := b.lines(p, b.line(p, n-1))
 		if v.Visual() {
@@ -262,6 +324,20 @@ func (m *Editor) viExecute(c viCommand) tea.Cmd {
 			return nil
 		}
 		return m.viApply(b, c, s)
+	}
+	switch c.key {
+	case "ctrl+d", "ctrl+u", "ctrl+b", "ctrl+f":
+		rows := max(1, m.Area.Height())
+		if c.key == "ctrl+d" || c.key == "ctrl+u" {
+			rows = max(1, rows/2)
+		}
+		n = min(9999, rows*n)
+		if c.key == "ctrl+u" || c.key == "ctrl+b" {
+			c.key = "k"
+		} else {
+			c.key = "j"
+		}
+		c.count = n
 	}
 	if c.op == "" && (c.key == "j" || c.key == "k" || c.key == "gj" || c.key == "gk") {
 		for range n {
@@ -319,9 +395,9 @@ func (m *Editor) viExecute(c viCommand) tea.Cmd {
 		return nil
 	}
 	if v.Mode == VisualBlock && c.key != "o" {
-		action := c
-		c = viCommand{} // never replay a rectangle as an unrelated linear edit
-		return m.viBlock(b, action)
+		spans := b.rectangle(v.anchor)
+		c.blockRows, c.blockWidth = len(spans), b.blockWidth(v.anchor)
+		return m.viBlock(b, c, spans)
 	}
 	if c.key == "p" || c.key == "P" {
 		m.viPut(b, c)
@@ -414,12 +490,6 @@ func (m *Editor) viExecute(c viCommand) tea.Cmd {
 	case "ctrl+r":
 		c.key = "redo"
 		m.undoVi(n, true)
-	case "Y":
-		// pi-goui sends the current line directly to the system clipboard.
-		s := b.lines(p, b.line(p, n-1))
-		return tea.SetClipboard(strings.Join(b.chars[s.lo:s.hi], "") + "\n")
-	case "ca":
-		return tea.SetClipboard(before.text)
 	case "gJ":
 		hi := b.end(b.line(p, max(1, n-1)))
 		if hi == b.end(p) {

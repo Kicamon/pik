@@ -18,16 +18,16 @@ func (m *Model) hotkeysText() string {
 	}
 	notes := map[string]string{
 		"app.clear":                  "清空草稿；空输入时按两次退出",
-		"app.exit":                   "仅当输入为空时关闭会话；关闭最后一个会话即退出",
-		"app.interrupt":              "优先停止当前任务，空闲时切换到普通模式",
-		"app.sidebar.files":          "切换会话侧栏与文件树（/files）",
+		"app.exit":                   "插入模式输入为空或会话只读时直接关闭；关闭最后一个会话即退出",
+		"app.interrupt":              "输入框普通模式下连续按两次 Esc 中止任务；退出模式或取消操作不计入。自定义非 Esc 键只需按一次",
+		"app.sidebar.files":          "普通模式切换会话侧栏与文件树（/files）",
 		"app.session.delete":         "确认后删除选中会话",
 		"app.session.new":            "新建会话",
 		"app.session.previous":       "上一个会话",
 		"app.session.next":           "下一个会话",
 		"tui.input.copy":             "复制选中的对话内容",
 		"tui.input.submit":           "发送；有补全时优先接受补全",
-		"tui.editor.cursorLineEnd":   "默认 Ctrl+e 在主输入框中切换文件树，End 到行尾",
+		"tui.editor.cursorLineEnd":   "插入模式 Ctrl+e 或 End 到行尾",
 		"tui.editor.deleteToLineEnd": "默认 Ctrl+k 在主输入框中用于上移",
 		"tui.input.newLine":          "插入模式下默认 Ctrl+j 用于下移",
 		"tui.input.tab":              "补全命令或文件",
@@ -65,35 +65,39 @@ func (m *Model) hotkeysText() string {
 		groups[group].lines = append(groups[group].lines, line)
 	}
 	lines := []string{
-		"Vi 编辑 · 默认插入模式",
-		"  Esc 普通模式   i/a 前后插入   I/A 行首尾   o/O 下上开行",
-		"  插入：Ctrl+r 后按寄存器名粘贴，如 Ctrl+r 0 粘贴最近复制的文本",
-		"  默认：插入模式 Enter 换行，Ctrl+h/j/k 左下上，Ctrl+a / End 行首尾",
-		"  插入模式 Ctrl+l 选择模型（保留草稿）   Ctrl+v 粘贴图片",
-		"  普通模式 Ctrl+h/j/k/l 切到左/下/上/右窗口；i 回到输入框编辑",
-		"  对话/详情 h/j/k/l 移动，v/V 选择，y 复制选区或当前行，Ctrl+j 回输入框，p 粘贴",
-		"  普通：W 发送后保持普通模式   Enter 到下一行行首   Q/B 关闭会话",
-		"  J/K 对话翻半页   / 搜索   n/N 跳转   i 继续输入",
-		"  h/j/k/l 移动   空格右移   H/L 行首/尾   gg/G 全文首/尾   % 配对",
-		"  w/b/e 词首尾   f/F/t/T 查字符   ;/, 重复或反向查找",
-		"  d/c/y + 动作或文本对象   dd/cc/yy 整行   例：2dw、ciw、di(",
-		"  v/V 可视或按行选择   o 交换两端   y 复制选区至寄存器和系统剪贴板",
-		"  Y 复制当前行至系统剪贴板   复制指定范围用 \"+y 加动作",
-		"  ca 复制全部   p/P 粘贴   r/R 替换   x/X 删字符   ~ 切换大小写",
-		"  普通模式 Ctrl+v 可视块   I/A/c 在首行编辑，Esc 同步到选中各行",
-		"  ysiw) 给词加括号   ds) 去括号   cs)] 替换括号   可视 S 加包围",
-		"  gU/gu/g~ + 动作 转换大小写    Ctrl+a/x 增减数字或切换布尔值",
-		"  空格 cc 切换行注释（#）   >>/<< 缩进   gJ 合并行",
-		"  u 撤销   Ctrl+r 重做   . 重复修改   空格两次 填写下一个 <++>",
+		"Vi 编辑 · 新会话插入模式，恢复历史普通模式",
+		"  Esc 取消当前操作或回到普通模式   i/a 前后插入   I/A 行首尾   o/O 下上开行",
+		"  插入：Enter 换行   Ctrl+h/j/k/l 左下上右   Ctrl+a/e 行首尾   Ctrl+v 粘贴图片",
+		"  普通：W 发送后保持普通模式   Q/B 关闭会话（有草稿、附件或任务时确认）",
+		"  空格为 Leader，组合键不超时；空格 W 循环窗口   Ctrl+h/j/k/l 切换窗口",
+		"  方向键调整可用窗口尺寸   Ctrl+d/u 半屏   Ctrl+f/b 整屏   J/K 下/上半屏",
+		"  h/j/k/l 移动   0 绝对行首   H/L 首个非空字符/行尾   gg/G 首尾   数字 G 跳行",
+		"  w/b/e/ge/gE 词首尾   ( ) 句子   { } 段落   % 配对   f/F/t/T 查字符   ;/, 重复",
+		"  / ? 搜当前窗口   Enter 确认   n/N 跳转   * # 搜光标下的词   G 恢复跟随",
+		"  d/c/y/</>/gu/gU/g~ + 动作或对象   dd/cc/yy 整行   2d3w、ciw、caw、di(、yip",
+		"  v/V/Ctrl+v 字符/整行/矩形选区   o 交换两端   gv 恢复   块选 I/A/c 后 Esc 同步",
+		"  y 内部复制，Y 同时写剪贴板；yy/YY 整行   yiw/Yiw 复制词   ggVGY 复制全文",
+		"  对话、详情和预览只读；选区 y/Y 复制，Ctrl+j 回输入框，p/P 粘贴",
+		"  \"+p 系统粘贴   插入模式 Ctrl+r 后跟寄存器名   x/X 删除   r/R 替换",
+		"  ysiw) 添加包围   rs) 或 ds) 删除   cs)] 替换   可视 S 添加包围",
+		"  空格 cc 切换注释   空格两次 替换 <++>   gJ 合并行   Ctrl+a/x 增减数字或布尔值",
+		"  u 撤销   Ctrl+r 重做   . 重复修改",
 		"",
 		"文件树 · /files",
-		"  j/k 或 ↑↓ 移动   h/l 收起或展开   Enter 预览   a 引用到草稿",
-		"  r 刷新   Esc / Ctrl+j 回输入框   i 回输入框编辑   q 返回会话侧栏",
+		"  j/k 移动   gg/G 首尾   J/K 半页   h/l 收起或展开   Enter 预览   a 引用",
+		"  / ? 搜索   n/N 跳转   y 复制相对路径   Y 绝对路径到剪贴板   r 刷新",
+		"  Esc / Ctrl+j 回输入框   i 回输入框编辑   q 返回会话侧栏",
 		"",
 		"同一个按键在不同区域的作用不同。",
 		"弹窗和补全列表优先处理各自的按键。",
 		"主输入框内，显式设置的快捷键优先于默认编辑键。",
 		"选中对话文字时优先复制，不清空草稿。",
+	}
+	if !m.cfg.Keys.Overridden("app.sidebar.files") {
+		lines = append(lines, "  普通模式空格 e 切换文件树")
+	}
+	if m.cfg.Keys.Match("app.model.select", "space m") {
+		lines = append(lines, "  普通模式空格 m 选择模型")
 	}
 	for _, group := range groups {
 		if len(group.lines) == 0 {
