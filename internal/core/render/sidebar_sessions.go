@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-	"pi-goui/internal/core/session"
 )
 
 // SidebarSessionRows is the number of terminal rows occupied by a session card.
@@ -58,19 +57,44 @@ func SidebarSessionCloseButton(width int) (start, length int) {
 	return width - 4, 4 // 关闭 occupies four terminal cells.
 }
 
-// sidebarHistoryRow reserves a navigation gutter before truncating the name.
-func sidebarHistoryRow(name string, width int, active bool, depths ...int) string {
-	marker := fit("  ", width)
-	color, markerColor := workbenchText, workbenchMuted
-	if active {
-		color, markerColor = workbenchAccent, workbenchAccent
+// The depths start at the current row in parent-first order. Skip each
+// subtree to find the next sibling, then continue from there for its parent.
+// Keep only the four nearest levels so deep histories leave room for titles.
+func sidebarHistoryPrefix(depths []int) string {
+	if len(depths) == 0 || depths[0] <= 0 {
+		return ""
 	}
-	prefix := ""
-	if len(depths) > 0 {
-		prefix = session.ThreadPrefix(depths[0])
+	depth, rest := depths[0], depths[1:]
+	var guides [4]string
+	first := max(1, depth-len(guides)+1)
+	for level := depth; level >= first; level-- {
+		for len(rest) > 0 && rest[0] > level {
+			rest = rest[1:]
+		}
+		more := len(rest) > 0 && rest[0] == level
+		switch {
+		case level == depth && more:
+			guides[level-first] = "├─ "
+		case level == depth:
+			guides[level-first] = "└─ "
+		case more:
+			guides[level-first] = "│  "
+		default:
+			guides[level-first] = "   "
+		}
 	}
-	name = fit(prefix+oneLine(name), max(0, width-ansi.StringWidth(marker)))
-	return workbenchStyle(marker, markerColor, false) + workbenchStyle(name, color, active)
+	return strings.Join(guides[:depth-first+1], "")
+}
+
+func sidebarHistoryRow(name string, width int, hovered bool, depths ...int) string {
+	// One gutter cell leaves three ID characters after "subagent-reviewer-"
+	// even with a scrollbar in the default 32-column sidebar.
+	gutter := fit(" "+sidebarHistoryPrefix(depths), width)
+	name = fit(oneLine(name), max(0, width-ansi.StringWidth(gutter)))
+	if hovered {
+		return SidebarHoverText(gutter + name)
+	}
+	return workbenchStyle(gutter, workbenchMuted, false) + workbenchStyle(name, workbenchText, false)
 }
 
 func workbenchStatus(status string) (string, string) {

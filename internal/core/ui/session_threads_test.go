@@ -96,6 +96,56 @@ func TestResumeThreadsOpenChildPreservesDiskParent(t *testing.T) {
 	}
 }
 
+func TestRecentsSubagentTreeAcrossViewport(t *testing.T) {
+	m := testModel(t, "")
+	m.width, m.height = 120, 42
+	parent := session.Summary{ID: "parent", Path: "/parent.jsonl", FirstMessage: "在保持现有功能和逻辑的前提下修改侧边栏"}
+	ids := []string{"75c", "bb0", "9df", "5d0", "5d1", "b66", "2ba", "274"}
+	var list []session.Summary
+	for i, id := range ids {
+		list = append(list, session.Summary{
+			ID: id, Path: "/" + id + ".jsonl", Name: "subagent-reviewer-" + id + "-long-name",
+			ParentSession: parent.Path, Modified: int64(len(ids) - i),
+		})
+	}
+	// A subagent-like name alone does not make a session a child.
+	list = append(list, parent, session.Summary{ID: "other", Path: "/other.jsonl", Name: "subagent-unrelated"})
+	m.sidebarHistory = sidebarHistoryState{cwd: m.tabDirectory(m.current()), sessions: list}
+	check := func() {
+		t.Helper()
+		layout := m.sidebarLayout()
+		if layout.HistoryCount < 2 || layout.HistoryOffset != m.sidebarHistory.offset {
+			t.Fatalf("unexpected history viewport: %+v", layout)
+		}
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		left := m.mainScreenX() + m.sideX()
+		for row := 0; row < layout.HistoryCount; row++ {
+			i := layout.HistoryOffset + row
+			line := ansi.Cut(lines[layout.HistoryStart+row], left, left+m.sidebarWidth())
+			switch i {
+			case 0, len(ids) + 1:
+				if strings.ContainsAny(line, "├└") {
+					t.Fatalf("unexpected root branch: %q", line)
+				}
+			default:
+				branch := "├─ "
+				if i == len(ids) {
+					branch = "└─ "
+				}
+				want := branch + "subagent-reviewer-" + ids[i-1]
+				if !strings.Contains(line, want) || !strings.Contains(line, "…") || ansi.StringWidth(line) != m.sidebarWidth() {
+					t.Fatalf("row %d: want %q and a clipped title, got %q", i, want, line)
+				}
+			}
+		}
+	}
+	check()
+	m.height = 24
+	check() // Last visible child still has more siblings below the viewport.
+	m.sidebarHistory.offset = 5
+	check() // The parent scrolled off screen.
+}
+
 func TestRecentsThreadPaintScrollTooltipAndClick(t *testing.T) {
 	m := testModel(t, "")
 	m.width, m.height = 120, 24
@@ -118,7 +168,7 @@ func TestRecentsThreadPaintScrollTooltipAndClick(t *testing.T) {
 		t.Fatalf("context %+v", ctx)
 	}
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "↳ Child") || strings.Contains(view, "关联分支") {
+	if !strings.Contains(view, "└─ Child") || strings.Contains(view, "关联分支") {
 		t.Fatalf("sidebar %s", view)
 	}
 	layout := m.sidebarLayout()

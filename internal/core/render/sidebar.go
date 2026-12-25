@@ -300,14 +300,12 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 		if scrollbar {
 			contentWidth -= 2
 		}
-		depth := 0
+		// A sibling below the viewport still needs a continuing branch.
+		var depths []int
 		if i < len(ctx.HistoryDepth) {
-			depth = ctx.HistoryDepth[i]
+			depths = ctx.HistoryDepth[i:]
 		}
-		line := sidebarHistoryRow(ctx.History[i], contentWidth, hovered, depth)
-		if hovered {
-			line = SidebarHoverText(line)
-		}
+		line := sidebarHistoryRow(ctx.History[i], contentWidth, hovered, depths...)
 		if scrollbar {
 			visibleRows := historyRows
 			thumbSize := max(1, visibleRows*layout.HistoryCount/len(ctx.History))

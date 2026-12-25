@@ -103,9 +103,24 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 	}
 }
 
+func TestSidebarHistoryTree(t *testing.T) {
+	// Each row must know whether an ancestor still has siblings after
+	// this subtree, even if a different family follows it.
+	depths := []int{0, 1, 2, 3, 2, 1, 2, 0, 1}
+	want := []string{"", "├─ ", "│  ├─ ", "│  │  └─ ", "│  └─ ", "└─ ", "   └─ ", "", "└─ "}
+	for i, prefix := range want {
+		if got := sidebarHistoryPrefix(depths[i:]); got != prefix {
+			t.Errorf("row %d: prefix %q, want %q", i, got, prefix)
+		}
+	}
+}
+
 func TestSidebarThreadIndentationBounded(t *testing.T) {
-	if got := ansi.Strip(sidebarHistoryRow("child", 30, false, 2)); !strings.Contains(got, "  ↳ child") {
+	if got := ansi.Strip(sidebarHistoryRow("child", 30, false, 2)); got != "    └─ child" {
 		t.Fatalf("lost indentation: %q", got)
+	}
+	if got := sidebarHistoryPrefix([]int{5000, 5000}); got != "         ├─ " {
+		t.Fatalf("unbounded prefix: %q", got)
 	}
 	for width := 0; width <= 32; width++ {
 		for _, depth := range []int{0, 1, 4, 5000} {
